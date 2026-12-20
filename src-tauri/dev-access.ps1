@@ -1,0 +1,58 @@
+# A single application-owned pipe. The ordinary process relays JSON from Rust.
+# Only the embedded guard and fixed dispatcher run in the elevated child.
+function Invoke-DevSession([string]$source, [IO.TextReader]$requests, [IO.TextWriter]$results) {
+    $name='vm-proxy-guard-'+[guid]::NewGuid().ToString('N')
+    $nonce=[guid]::NewGuid().ToString('N')
+    $pipe=[IO.Pipes.NamedPipeServerStream]::new($name,[IO.Pipes.PipeDirection]::InOut,1,
+        [IO.Pipes.PipeTransmissionMode]::Byte,[IO.Pipes.PipeOptions]::Asynchronous)
+    try {
+        $pending=$pipe.BeginWaitForConnection($null,$null)
+        $body=@'
+$client=[IO.Pipes.NamedPipeClientStream]::new('.', '__NAME__', [IO.Pipes.PipeDirection]::InOut,
+    [IO.Pipes.PipeOptions]::None, [Security.Principal.TokenImpersonationLevel]::Anonymous)
+$client.Connect(5000)
+try {
+    $utf8=[Text.UTF8Encoding]::new($false)
+    $reader=[IO.StreamReader]::new($client,$utf8)
+    $writer=[IO.StreamWriter]::new($client,$utf8)
+    $writer.AutoFlush=$true
+    if ($reader.ReadLine() -cne '__NONCE__') { throw 'Invalid session' }
+    $writer.WriteLine('__RESPONSE__')
+    while ($null -ne ($line=$reader.ReadLine())) {
+        try {
+            $r=ConvertFrom-Json -InputObject $line
+            if ($r.op -notin @('list','read','preview','apply')) { throw 'Invalid operation' }
+            $address=[ipaddress]$r.ip
+            if ($address.AddressFamily -ne 'InterNetwork') { throw 'Invalid IPv4' }
+            $value=Run-Guard ([string]$r.op) ([guid]$r.id) ($address.ToString()) ([uint16]$r.port) ([string]$r.hash)
+            $reply=@{value=$value}
+        } catch { $reply=@{error=$_.Exception.Message} }
+        $writer.WriteLine((ConvertTo-Json -InputObject $reply -Compress -Depth 16))
+    }
+} finally { $client.Dispose() }
+'@
+        $response=[guid]::NewGuid().ToString('N')
+        $code=$source+[Environment]::NewLine+$body.Replace('__NAME__',$name).Replace('__NONCE__',$nonce).Replace('__RESPONSE__',$response)
+        $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+        if ($encoded.Length -gt 31000) { throw '开发脚本过长，请使用发布版' }
+        try {
+            $child=Start-Process -FilePath "$PSHOME\powershell.exe" -Verb RunAs -WindowStyle Hidden -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $encoded" -PassThru
+        } catch { throw '未完成 Windows 管理员确认，可点击重新读取后重试。' }
+        if (!$pending.AsyncWaitHandle.WaitOne(15000)) { throw '管理员进程连接超时，请重新读取' }
+        $pipe.EndWaitForConnection($pending)
+        $utf8=[Text.UTF8Encoding]::new($false)
+        $reader=[IO.StreamReader]::new($pipe,$utf8)
+        $writer=[IO.StreamWriter]::new($pipe,$utf8)
+        $writer.AutoFlush=$true
+        $writer.WriteLine($nonce)
+        $hello=$reader.ReadLineAsync()
+        if (!$hello.Wait(5000) -or $hello.Result -cne $response) { throw '管理员进程校验失败' }
+        while ($null -ne ($line=$requests.ReadLine())) {
+            $writer.WriteLine($line)
+            $result=$reader.ReadLine()
+            if ($null -eq $result) { throw '管理员进程已退出，请重新读取并核对规则' }
+            $results.WriteLine($result)
+            $results.Flush()
+        }
+    } finally { $pipe.Dispose() }
+}
