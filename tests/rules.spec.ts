@@ -62,7 +62,7 @@ test("verified defaults can be revealed without hiding conflicting rules", async
           return {
             status: id,
             reason: "test",
-            endpoint: "192.0.2.1:8388",
+            endpoints: id === "blocked" ? [] : ["192.0.2.1:8388"],
             adapters: [{ id: "nic", connected: true, rules, basic: [] }],
           };
         },
@@ -87,4 +87,5 @@ test("verified defaults can be revealed without hiding conflicting rules", async
   await expect(page.getByText("10.0.0.2")).toBeVisible();
   await page.getByText("显示默认规则（2）").click();
   await expect(rows).toHaveCount(8);
+  await expect(page.getByRole("button", { name: "完全开放" })).toBeEnabled();
 });

@@ -1,4 +1,6 @@
-use super::{json, powershell, run_guard, Ipv4Addr, Mutex, Reply, Stdio, Uuid, Value};
+use super::{
+    json, powershell, run_guard, targets_json, Ipv4Addr, Mutex, Reply, Stdio, Uuid, Value,
+};
 use std::{
     io::{self, BufRead, BufReader, Write},
     process::{Child, ChildStdout},
@@ -55,13 +57,13 @@ impl Session {
     }
 }
 
-pub(super) fn dispatch(op: &str, id: Uuid, ip: Ipv4Addr, port: u16, hash: &str) -> Reply {
+pub(super) fn dispatch(op: &str, id: Uuid, targets: &[(Ipv4Addr, u16)], hash: &str) -> Reply {
     let mut session = SESSION.lock().map_err(|_| "请重启开发版")?;
     if session.is_none() {
         if op != "list" {
-            return run_guard(op, id, ip, port, hash);
+            return run_guard(op, id, targets, hash);
         }
-        let result = run_guard(op, id, ip, port, hash);
+        let result = run_guard(op, id, targets, hash);
         let denied = result.as_ref().err().is_some_and(|message| {
             let lower = message.to_lowercase();
             [
@@ -79,7 +81,12 @@ pub(super) fn dispatch(op: &str, id: Uuid, ip: Ipv4Addr, port: u16, hash: &str) 
         *session = Some(Session::start().map_err(|e| e.to_string())?);
     }
 
-    let request = json!({"op":op,"id":id.to_string(),"ip":ip.to_string(),"port":port,"hash":hash});
+    let request = json!({
+        "op": op,
+        "id": id.to_string(),
+        "targets": targets_json(targets),
+        "hash": hash
+    });
     match session.as_mut().unwrap().exchange(&request) {
         Ok(mut response) => match response["error"].as_str() {
             Some(error) => Err(error.to_owned()),

@@ -207,9 +207,74 @@ h2 svg {
   font-weight: 610;
   font-variant-numeric: tabular-nums;
 }
+.endpoint-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 14px;
+  background: #f4f8f7;
+  border-radius: 9px;
+  margin: 15px 0 14px;
+  min-height: 52px;
+  align-items: center;
+}
+.endpoint-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px 5px 11px;
+  background: white;
+  border: 1px solid #d7e2e0;
+  border-radius: 8px;
+}
+.endpoint-chip b {
+  font-size: 14px;
+  font-weight: 610;
+  font-variant-numeric: tabular-nums;
+}
+.chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: #65767c;
+}
+.chip-remove:hover:enabled {
+  background: #fff0ef;
+  color: #b94042;
+}
+.chip-remove:disabled {
+  opacity: 0.4;
+}
+.endpoint-empty {
+  font-size: 13px;
+  color: #65767c;
+}
+.submit-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+.preview-diff {
+  gap: 14px;
+  align-items: center;
+}
+.preview-diff > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.preview-diff strong {
+  display: block;
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
 form {
   display: grid;
-  grid-template-columns: minmax(110px, 1fr) 78px auto;
+  grid-template-columns: minmax(110px, 1fr) 96px auto;
   align-items: end;
   gap: 10px;
 }

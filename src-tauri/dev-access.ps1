@@ -1,4 +1,4 @@
-# A single application-owned pipe. The ordinary process relays JSON from Rust.
+﻿# A single application-owned pipe. The ordinary process relays JSON from Rust.
 # Only the embedded guard and fixed dispatcher run in the elevated child.
 function Invoke-DevSession([string]$source, [IO.TextReader]$requests, [IO.TextWriter]$results) {
     $name='vm-proxy-guard-'+[guid]::NewGuid().ToString('N')
@@ -18,13 +18,21 @@ try {
     $writer.AutoFlush=$true
     if ($reader.ReadLine() -cne '__NONCE__') { throw 'Invalid session' }
     $writer.WriteLine('__RESPONSE__')
+    . ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($reader.ReadLine()))))
     while ($null -ne ($line=$reader.ReadLine())) {
         try {
             $r=ConvertFrom-Json -InputObject $line
-            if ($r.op -notin @('list','read','preview','apply')) { throw 'Invalid operation' }
-            $address=[ipaddress]$r.ip
-            if ($address.AddressFamily -ne 'InterNetwork') { throw 'Invalid IPv4' }
-            $value=Run-Guard ([string]$r.op) ([guid]$r.id) ($address.ToString()) ([uint16]$r.port) ([string]$r.hash)
+            if ($r.op -notin @('list','read','preview','apply','preview_clear','clear')) { throw 'Invalid operation' }
+            $targets=@()
+            if ($r.op -in @('preview','apply')) {
+                foreach ($item in @($r.targets)) {
+                    if ($null -eq $item) { continue }
+                    $address=[ipaddress]$item.ip
+                    if ($address.AddressFamily -ne 'InterNetwork') { throw 'Invalid IPv4' }
+                    $targets += @{ip=$address.ToString(); port=[uint16]$item.port}
+                }
+            }
+            $value=Run-Guard ([string]$r.op) ([guid]$r.id) $targets ([string]$r.hash)
             $reply=@{value=$value}
         } catch { $reply=@{error=$_.Exception.Message} }
         $writer.WriteLine((ConvertTo-Json -InputObject $reply -Compress -Depth 16))
@@ -32,7 +40,7 @@ try {
 } finally { $client.Dispose() }
 '@
         $response=[guid]::NewGuid().ToString('N')
-        $code=$source+[Environment]::NewLine+$body.Replace('__NAME__',$name).Replace('__NONCE__',$nonce).Replace('__RESPONSE__',$response)
+        $code=$body.Replace('__NAME__',$name).Replace('__NONCE__',$nonce).Replace('__RESPONSE__',$response)
         $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
         if ($encoded.Length -gt 31000) { throw '开发脚本过长，请使用发布版' }
         try {
@@ -47,6 +55,7 @@ try {
         $writer.WriteLine($nonce)
         $hello=$reader.ReadLineAsync()
         if (!$hello.Wait(5000) -or $hello.Result -cne $response) { throw '管理员进程校验失败' }
+        $writer.WriteLine([Convert]::ToBase64String($utf8.GetBytes($source.TrimStart([char]0xFEFF))))
         while ($null -ne ($line=$requests.ReadLine())) {
             $writer.WriteLine($line)
             $result=$reader.ReadLine()

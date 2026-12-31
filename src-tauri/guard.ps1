@@ -1,4 +1,4 @@
-$ErrorActionPreference='Stop'
+﻿$ErrorActionPreference='Stop'
 $WarningPreference='SilentlyContinue'
 Set-StrictMode -Version Latest
 function Machines {
@@ -30,17 +30,18 @@ function Any($x) { $x -in @('','*','Any') }
 function Inspect($id) {
     $all=@(Read-Network $id)
     $views=@($all | ForEach-Object { $_.view })
-    $v=[ordered]@{adapters=$views; status='check'; endpoint=''; reason='需要恰好一块已连接的网卡'}
-    $s=@{view=$v; proxy=@(); nic=$null; base=0}
+    $v=[ordered]@{adapters=$views; status='check'; endpoints=@(); reason='需要恰好一块已连接的网卡'}
+    $s=@{view=$v; proxy=@(); all=@(); nic=$null; base=0}
     $active=@($all | Where-Object { $_.view.connected })
     if ($active.Count -ne 1) { return $s }
     $a=$active[0]
     $s.nic=$a.nic
+    $s.all=@($a.rules)
     $v.reason='网卡信息不完整或存在普通 ACL'
     if (!$a.view.id -or !$a.view.switchId -or $a.view.basic.Count) { return $s }
     if (!$a.rules.Count) { $v.status='open'; $v.reason='当前网卡没有访问控制规则'; return $s }
     $v.reason='存在无法安全接管的规则，请检查方向、权重、协议和地址范围'
-    $seen=@{}; $deny=@{}; $modes=@{}; $lowest=65536
+    $seen=@{}; $deny=@{}; $modes=@{}; $lowest=65536; $dhcp=0
     for ($i=0; $i -lt $a.rules.Count; $i++) {
         $r=$a.view.rules[$i]
         $key="$($r.direction)/$($r.weight)"
@@ -65,21 +66,39 @@ function Inspect($id) {
         $lowest=[Math]::Min($lowest,$r.weight)
         $ip=$r.remote.Split('/')[0]
         if ($r.protocol -in @('UDP','17') -and $r.lp -eq '68' -and $r.port -eq '67' -and
-            $ip -match '^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|255\.255\.255\.255$)') { continue }
-        if ($r.direction -ne 'Outbound' -or !$r.stateful -or !(Any $r.lp) -or
-            $r.port -notmatch '^[1-9]\d{0,4}$' -or [int]$r.port -gt 65535) { return $s }
+            $ip -match '^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|255\.255\.255\.255$)') { $dhcp++; continue }
+        if ($r.direction -ne 'Outbound' -or !$r.stateful -or !(Any $r.lp)) { return $s }
+        if (Any $r.port) { $ep=$ip }
+        elseif ($r.port -match '^[1-9]\d{0,4}$' -and [int]$r.port -le 65535) { $ep=$ip+':'+$r.port }
+        else { return $s }
         $mode=switch ($r.protocol) { 'TCP' {'TCP'} '6' {'TCP'} 'UDP' {'UDP'} '17' {'UDP'} default {return $s} }
-        $ep=$ip+':'+$r.port
-        if ($modes[$mode] -or ($v.endpoint -and $v.endpoint -ne $ep)) { return $s }
-        $modes[$mode]=$true
-        $v.endpoint=$ep
+        if (!$modes.ContainsKey($ep)) { $modes[$ep]=@{} }
+        if ($modes[$ep][$mode]) { return $s }
+        $modes[$ep][$mode]=$true
         $s.proxy += $a.rules[$i]
+    }
+    if ($deny.Count -eq 0 -and $modes.Count -eq 0 -and $dhcp -gt 0) {
+        $v.status='open'
+        $v.reason='当前仅有 DHCP 规则，未启用默认拒绝'
+        return $s
     }
     $v.reason='默认拒绝未覆盖双向 IPv4 和 IPv6，或权重冲突'
     if ($deny.Count -ne 4 -or $lowest -le $s.base) { return $s }
-    if ($s.proxy.Count -eq 2) { $v.status='protected'; $v.reason='已核对默认拒绝和有状态 TCP / UDP 放行' }
-    elseif (!$s.proxy.Count) { $v.status='blocked'; $v.reason='默认拒绝已生效，尚无代理放行项' }
-    else { $v.reason='代理放行不完整，请人工核对' }
+    $complete=$true
+    foreach ($ep in $modes.Keys) {
+        if ($modes[$ep].Count -ne 2) { $complete=$false; break }
+    }
+    $eps=@($modes.Keys | Sort-Object)
+    if ($eps.Count -gt 0 -and $complete) {
+        $v.endpoints=$eps
+        $v.status='protected'
+        $v.reason='已核对默认拒绝和有状态 TCP / UDP 放行'
+    } elseif (!$eps.Count) {
+        $v.status='blocked'
+        $v.reason='默认拒绝已生效，尚无代理放行项'
+    } else {
+        $v.reason='代理放行不完整，请人工核对'
+    }
     return $s
 }
 function Fingerprint($s) {
@@ -88,15 +107,30 @@ function Fingerprint($s) {
     try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($data))) }
     finally { $sha.Dispose() }
 }
-
-function Change($id,$ip,$port,$expected) {
+function Format-Targets($targets) {
+    $list=@()
+    foreach ($t in @($targets)) {
+        if ($null -eq $t) { continue }
+        $p=[int]$t.port
+        $ep=if ($p -gt 0) { "$($t.ip):$p" } else { [string]$t.ip }
+        $list += @{ip=[string]$t.ip; port=$p; ep=$ep}
+    }
+    @($list | Sort-Object { $_.ep })
+}
+function Change($id,$targets,$expected) {
     $s=Inspect $id
     if ((Fingerprint $s) -ne $expected -or $s.view.status -eq 'check') { throw '配置已变化，请刷新后重新预览' }
     $nic=$s.nic
-    $target=$ip+':'+$port
-    if ($target -eq $s.view.endpoint) { throw '该节点已在白名单中' }
+    $items=@(Format-Targets $targets)
+    if (!$items.Count) { throw '请至少添加一个代理节点' }
+    $want=@($items | ForEach-Object { $_.ep })
+    if ((@($want | Select-Object -Unique)).Count -ne $want.Count) { throw '存在重复的代理节点' }
+    if ($s.view.status -eq 'protected' -and ($want -join ',') -eq ($s.view.endpoints -join ',')) { throw '目标节点列表与当前白名单一致' }
     $created=@()
     $old=@($s.proxy)
+    $empty=$null
+    $used=@()
+    $weight=0
     try {
         if ($s.view.status -eq 'open') {
             foreach ($direction in 'Outbound','Inbound') {
@@ -110,13 +144,20 @@ function Change($id,$ip,$port,$expected) {
         }
         $used=@($empty.view.adapters | Where-Object connected | ForEach-Object { $_.rules } | ForEach-Object { $_.weight })
         $weight=[Math]::Max(100,$empty.base)
-        foreach ($proto in 'TCP','UDP') {
-            do { $weight++ } while ($weight -in $used)
-            if ($weight -gt 65535) { throw '没有可用权重' }
-            $created+=Add-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $nic -Action Allow -Direction Outbound -Weight $weight -RemoteIPAddress "$ip/32" -RemotePort $port -Protocol $proto -Stateful $true -IdleSessionTimeout 300 -Passthru
+        foreach ($item in $items) {
+            foreach ($proto in 'TCP','UDP') {
+                do { $weight++ } while ($weight -in $used)
+                if ($weight -gt 65535) { throw '没有可用权重' }
+                $params=@{
+                    VMNetworkAdapter=$nic; Action='Allow'; Direction='Outbound'; Weight=$weight
+                    RemoteIPAddress="$($item.ip)/32"; Protocol=$proto; Stateful=$true; IdleSessionTimeout=300; Passthru=$true
+                }
+                if ($item.port -gt 0) { $params.RemotePort=$item.port }
+                $created+=Add-VMNetworkAdapterExtendedAcl @params
+            }
         }
         $end=Inspect $id
-        if ($end.view.status -ne 'protected' -or $end.view.endpoint -ne $target -or $end.nic.Id -ne $nic.Id -or $end.nic.SwitchId -ne $nic.SwitchId) { throw '回读不匹配' }
+        if ($end.view.status -ne 'protected' -or ($end.view.endpoints -join ',') -ne ($want -join ',') -or $end.nic.Id -ne $nic.Id -or $end.nic.SwitchId -ne $nic.SwitchId) { throw '回读不匹配' }
         return $end.view
     } catch {
         $why=$_.Exception.Message
@@ -124,10 +165,11 @@ function Change($id,$ip,$port,$expected) {
         $safe=$false
         try {
             $left=Inspect $id
-            if ($left.nic -and $left.nic.Id -eq $nic.Id -and $left.view.endpoint -in @($target,$s.view.endpoint)) {
+            if ($left.nic -and $left.nic.Id -eq $nic.Id) {
+                $oldWeights=@($old | ForEach-Object { $_.Weight })
                 foreach ($rule in $left.proxy) {
-                    if ($rule.Weight -in @($old | ForEach-Object { $_.Weight }) -or
-                        ($left.view.endpoint -eq $target -and $rule.Weight -le $weight -and $rule.Weight -gt $empty.base -and $rule.Weight -notin $used)) {
+                    if ($rule.Weight -in $oldWeights -or
+                        ($null -ne $empty -and $rule.Weight -le $weight -and $rule.Weight -gt $empty.base -and $rule.Weight -notin $used)) {
                         Remove-VMNetworkAdapterExtendedAcl -InputObject $rule
                     }
                 }
@@ -139,19 +181,50 @@ function Change($id,$ip,$port,$expected) {
         throw "写入失败，无法确认断网，请立即检查虚拟网卡和 ACL。$why"
     }
 }
-function Run-Guard($op,$id,$ip,$port,$expected) {
+function Clear-Rules($id,$expected) {
+    $s=Inspect $id
+    if ((Fingerprint $s) -ne $expected -or $null -eq $s.nic -or !$s.all.Count) { throw '配置已变化，请刷新后重新预览' }
+    $nic=$s.nic
+    try {
+        foreach ($rule in @($s.all | Where-Object { [string]$_.Action -ne 'Deny' })) {
+            Remove-VMNetworkAdapterExtendedAcl -InputObject $rule
+        }
+        foreach ($rule in @($s.all | Where-Object { [string]$_.Action -eq 'Deny' })) {
+            Remove-VMNetworkAdapterExtendedAcl -InputObject $rule
+        }
+        $end=Inspect $id
+        if ($null -eq $end.nic -or $end.all.Count -ne 0 -or $end.nic.Id -ne $nic.Id -or $end.nic.SwitchId -ne $nic.SwitchId) { throw '回读不匹配' }
+        return $end.view
+    } catch {
+        throw "清除规则失败，请刷新并检查虚拟网卡和 ACL。$($_.Exception.Message)"
+    }
+}
+function Run-Guard($op,$id,$targets,$expected) {
     if ($op -eq 'list') { return ,@(Machines) }
     if ($op -eq 'read') { return (Inspect $id).view }
     if ($op -eq 'preview') {
         $s=Inspect $id
         if ($s.view.status -eq 'check') { throw $s.view.reason }
-        if ($s.view.endpoint -eq ($ip+':'+$port)) { throw '该节点已在白名单中' }
+        $items=@(Format-Targets $targets)
+        if (!$items.Count) { throw '请至少添加一个代理节点' }
+        $want=@($items | ForEach-Object { $_.ep })
+        if ((@($want | Select-Object -Unique)).Count -ne $want.Count) { throw '存在重复的代理节点' }
+        if ($s.view.status -eq 'protected' -and ($want -join ',') -eq ($s.view.endpoints -join ',')) { throw '目标节点列表与当前白名单一致' }
         return @{view=$s.view; hash=Fingerprint $s}
     }
-    if ($op -ne 'apply') { throw '无效操作' }
+    if ($op -eq 'preview_clear') {
+        $s=Inspect $id
+        if ($null -eq $s.nic) { throw $s.view.reason }
+        if (!$s.all.Count) { throw '当前已处于完全开放状态' }
+        return @{view=$s.view; hash=Fingerprint $s}
+    }
+    if ($op -notin @('apply','clear')) { throw '无效操作' }
     $mutex=[Threading.Mutex]::new($false,"Global\VMProxyGuard-$id")
     try {
         if (!$mutex.WaitOne(0)) { throw '此虚拟机正在写入' }
-        try { Change $id $ip $port $expected } finally { $mutex.ReleaseMutex() }
+        try {
+            if ($op -eq 'clear') { Clear-Rules $id $expected }
+            else { Change $id $targets $expected }
+        } finally { $mutex.ReleaseMutex() }
     } finally { $mutex.Dispose() }
 }

@@ -19,6 +19,9 @@ import {
   Copy,
   ChevronRight,
   LockKeyhole,
+  Plus,
+  X,
+  Unlock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -59,9 +62,10 @@ type Adapter = {
 type View = {
   status: "protected" | "check" | "open" | "blocked";
   reason: string;
-  endpoint: string;
+  endpoints: string[];
   adapters: Adapter[];
 };
+type Probes = Record<string, boolean>;
 const statuses = {
   protected: "已保护",
   check: "需检查",
@@ -140,9 +144,10 @@ function App() {
     [error, setError] = useState(""),
     [time, setTime] = useState("");
   const [ip, setIp] = useState(""),
-    [port, setPort] = useState("8388"),
+    [port, setPort] = useState(""),
+    [draft, setDraft] = useState<string[]>([]),
     [modal, setModal] = useState(""),
-    [tcp, setTcp] = useState<boolean>(),
+    [probes, setProbes] = useState<Probes>(),
     [write, setWrite] = useState("");
   const [exit, setExit] = useState(""),
     [entry, setEntry] = useState(""),
@@ -167,7 +172,7 @@ function App() {
   const stamp = () =>
     setTime(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
   function reset() {
-    setTcp(undefined);
+    setProbes(undefined);
     setExit("");
     setWrite("");
     setEntry("");
@@ -177,10 +182,11 @@ function App() {
     setBusy(selected ? "正在读取规则" : "正在发现虚拟机");
     setError("");
     setView(undefined);
+    setDraft([]);
     reset();
     setTime("");
     setIp("");
-    setPort("8388");
+    setPort("");
     try {
       let key = selected;
       if (!key) {
@@ -194,7 +200,11 @@ function App() {
         )?.id;
       }
       setId(key || "");
-      if (key) setView(await api<View>("read_rules", { id: key }));
+      if (key) {
+        const next = await api<View>("read_rules", { id: key });
+        setView(next);
+        setDraft(next.endpoints);
+      }
       stamp();
     } catch (e) {
       setError(String(e));
@@ -205,43 +215,67 @@ function App() {
   useEffect(() => {
     void refresh();
   }, []);
-  async function act(cmd: "preview" | "apply" | "check_tcp") {
+  const sortedDraft = [...draft].sort();
+  const currentEndpoints = [...(view?.endpoints ?? [])].sort();
+  const sameAsCurrent =
+    sortedDraft.length === currentEndpoints.length &&
+    sortedDraft.every((item, i) => item === currentEndpoints[i]);
+  async function act(
+    cmd: "preview" | "apply" | "preview_clear" | "clear_rules" | "check_tcp",
+  ) {
     setError("");
     setModal("");
     setBusy(
       {
         preview: "正在核对配置",
         apply: "正在写入并检测端口",
+        preview_clear: "正在核对配置",
+        clear_rules: "正在清除规则",
         check_tcp: "正在检测端口",
       }[cmd],
     );
     try {
-      const args = { id, ip, port: Number(port) };
       if (cmd === "preview") {
-        const v = await api<View>(cmd, args);
+        const v = await api<View>(cmd, { id, targets: sortedDraft });
         if (JSON.stringify(v) !== JSON.stringify(view)) reset();
         setView(v);
         setModal("preview");
+      } else if (cmd === "preview_clear") {
+        const v = await api<View>(cmd, { id });
+        if (JSON.stringify(v) !== JSON.stringify(view)) reset();
+        setView(v);
+        setModal("clear");
+      } else if (cmd === "clear_rules") {
+        reset();
+        const res = await api<{ view: View }>(cmd, { id });
+        setView(res.view);
+        setDraft(res.view.endpoints);
+        setWrite("已清除并回读确认");
       } else {
         if (cmd === "apply") reset();
-        const res = await api<{ view: View; tcp: boolean }>(
+        const res = await api<{ view: View; probes: Probes }>(
           cmd,
-          cmd === "apply" ? args : { id },
+          cmd === "apply" ? { id, targets: sortedDraft } : { id },
         );
         if (cmd === "apply") {
           setWrite("已回读确认");
           setIp("");
+          setPort("");
+          setDraft(res.view.endpoints);
         } else if (JSON.stringify(res.view) !== JSON.stringify(view)) reset();
         setView(res.view);
-        setTcp(res.tcp);
+        setProbes(res.probes);
       }
       stamp();
     } catch (e) {
       reset();
       setError(String(e));
-      if (cmd === "apply") setWrite("未确认成功");
+      if (cmd === "apply" || cmd === "clear_rules") setWrite("未确认成功");
       try {
-        setView(await api<View>("read_rules", { id }));
+        const latest = await api<View>("read_rules", { id });
+        setView(latest);
+        if (cmd === "apply" || cmd === "clear_rules")
+          setDraft(latest.endpoints);
         stamp();
       } catch {
         setView(undefined);
@@ -250,11 +284,39 @@ function App() {
       setBusy("");
     }
   }
-  const allowed =
-    valid(ip) &&
-    /^[1-9]\d{0,4}$/.test(port) &&
-    +port <= 65535 &&
-    ip + ":" + port !== view?.endpoint;
+  const portValid =
+    !port || (/^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65535);
+  const candidate = valid(ip) && portValid ? (port ? `${ip}:${port}` : ip) : "";
+  const canAdd = !!candidate && !draft.includes(candidate) && draft.length < 32;
+  const canPreview =
+    sortedDraft.length > 0 &&
+    view?.status !== "check" &&
+    (!good || !sameAsCurrent);
+  const activeAdapters = view?.adapters.filter((a) => a.connected) ?? [];
+  const canClear =
+    activeAdapters.length === 1 && activeAdapters[0].rules.length > 0 && !busy;
+  const portEndpoints = (view?.endpoints ?? []).filter((e) => e.includes(":"));
+  const probeEntries = probes ? Object.entries(probes) : [];
+  const probeOk = probeEntries.filter(([, ok]) => ok).length;
+  const probeTitle = probeEntries
+    .map(([ep, ok]) => `${ep} ${ok ? "可连接" : "连接失败"}`)
+    .join("\n");
+  const probeText =
+    probes === undefined
+      ? "未检测"
+      : probeEntries.length === 0
+        ? "未指定端口"
+        : probeEntries.length === 1
+          ? probeOk === 1
+            ? "可连接"
+            : "连接失败"
+          : `${probeOk}/${probeEntries.length} 可连接`;
+  function addCandidate() {
+    if (!canAdd) return;
+    setDraft((prev) => [...prev, candidate]);
+    setIp("");
+    setPort("");
+  }
   return (
     <>
       <header>
@@ -368,23 +430,54 @@ function App() {
                   <h2>
                     <ArrowLeftRight />
                     代理节点
+                    <Button
+                      className="ml-auto"
+                      variant="outline"
+                      size="sm"
+                      disabled={!canClear}
+                      onClick={() => act("preview_clear")}
+                    >
+                      <Unlock size={14} />
+                      完全开放
+                    </Button>
                   </h2>
-                  <div className="endpoint">
-                    <div>
-                      <small>当前允许的节点</small>
-                      <b>{good ? view.endpoint : "暂无已确认节点"}</b>
-                    </div>
-                    {good && <Badge variant="outline">TCP + UDP</Badge>}
+                  <div className="endpoint-list">
+                    {draft.length > 0 ? (
+                      draft.map((ep) => (
+                        <div className="endpoint-chip" key={ep}>
+                          <b>{ep}</b>
+                          <Badge variant="outline">
+                            {ep.includes(":") ? "TCP + UDP" : "全端口"}
+                          </Badge>
+                          <button
+                            type="button"
+                            className="chip-remove"
+                            aria-label={"移除 " + ep}
+                            disabled={!!busy || view.status === "check"}
+                            onClick={() =>
+                              setDraft((prev) => prev.filter((x) => x !== ep))
+                            }
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="endpoint-empty">
+                        {open
+                          ? "当前完全开放，添加代理 IP 后可启用白名单"
+                          : "暂无待放行节点，请添加节点或点击右上角「完全开放」"}
+                      </div>
+                    )}
                   </div>
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      if (allowed && !busy && view.status !== "check")
-                        void act("preview");
+                      addCandidate();
                     }}
                   >
                     <label>
-                      新节点 IPv4
+                      代理 IPv4
                       <Input
                         value={ip}
                         onChange={(e) => setIp(e.target.value.trim())}
@@ -394,24 +487,46 @@ function App() {
                       />
                     </label>
                     <label>
-                      端口
+                      端口（可选）
                       <Input
                         value={port}
-                        onChange={(e) => setPort(e.target.value)}
+                        onChange={(e) => setPort(e.target.value.trim())}
+                        placeholder="全端口"
                         disabled={!!busy || view.status === "check"}
                         inputMode="numeric"
-                        aria-invalid={
-                          !/^[1-9]\d{0,4}$/.test(port) || +port > 65535
-                        }
+                        aria-invalid={!portValid}
                       />
                     </label>
                     <Button
-                      disabled={!allowed || !!busy || view.status === "check"}
+                      type="submit"
+                      variant="outline"
+                      disabled={!canAdd || !!busy || view.status === "check"}
+                    >
+                      <Plus size={15} />
+                      添加
+                    </Button>
+                  </form>
+                  <div className="submit-row">
+                    {!sameAsCurrent && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={!!busy}
+                        onClick={() => setDraft(view.endpoints)}
+                      >
+                        还原列表
+                      </Button>
+                    )}
+                    <Button
+                      className="ml-auto"
+                      disabled={!canPreview || !!busy}
+                      onClick={() => act("preview")}
                     >
                       {open ? "预览启用" : blocked ? "预览恢复" : "预览变更"}
                       <ArrowRight />
                     </Button>
-                  </form>
+                  </div>
                 </section>
                 <section>
                   <h2>
@@ -421,19 +536,29 @@ function App() {
                   <div className="result">
                     <Layers3 />
                     规则写入{" "}
-                    <strong className={write === "已回读确认" ? "ok" : ""}>
+                    <strong
+                      className={
+                        write.includes("已") && write.includes("确认")
+                          ? "ok"
+                          : ""
+                      }
+                    >
                       {write || "本次未写入"}
                     </strong>
                   </div>
                   <div className="result">
                     <Network />
                     宿主机 TCP{" "}
-                    <strong className={tcp ? "ok" : ""}>
-                      {tcp === undefined
-                        ? "未检测"
-                        : tcp
-                          ? "可连接"
-                          : "连接失败"}
+                    <strong
+                      className={
+                        probeEntries.length > 0 &&
+                        probeOk === probeEntries.length
+                          ? "ok"
+                          : ""
+                      }
+                      title={probeTitle}
+                    >
+                      {probeText}
                     </strong>
                   </div>
                   <div className="result">
@@ -446,7 +571,7 @@ function App() {
                   <div className="actions">
                     <Button
                       variant="outline"
-                      disabled={!good || !!busy}
+                      disabled={!good || !portEndpoints.length || !!busy}
                       onClick={() => act("check_tcp")}
                     >
                       检测端口
@@ -591,28 +716,37 @@ function App() {
                 ? "启用默认拒绝"
                 : blocked
                   ? "恢复节点放行"
-                  : "更换代理节点"}
+                  : "更新代理白名单"}
             </DialogTitle>
             <DialogDescription>
               {vm?.name} · {nic?.name} · {nic?.switch}
             </DialogDescription>
           </DialogHeader>
-          <div className="endpoint">
-            <strong>{view?.endpoint || "无节点"}</strong>
+          <div className="endpoint preview-diff">
+            <div>
+              <small>当前放行</small>
+              <strong>
+                {currentEndpoints.length
+                  ? currentEndpoints.join("、")
+                  : "无节点"}
+              </strong>
+            </div>
             <ArrowRight size={18} />
-            <strong>
-              {ip}:{port}
-            </strong>
+            <div>
+              <small>变更后放行</small>
+              <strong>{sortedDraft.join("、")}</strong>
+            </div>
           </div>
           <p>
             {open
               ? "将拒绝所有其他入站和出站流量，可能中断 DHCP、DNS 和远程桌面。请确保可通过 Hyper-V 控制台访问，且已安排静态地址或 DHCP 规则。"
               : blocked
                 ? "保留默认拒绝和 DHCP 规则。"
-                : "先撤销旧节点，再放行新节点，期间会短暂断网。现有 DHCP 规则保持不变。"}
+                : "先撤销旧节点，再放行目标列表，期间会短暂断网。现有 DHCP 规则保持不变。"}
           </p>
           <p>
-            仅添加有状态的出站 TCP 和 UDP 放行。请手动切换 Clash 节点并复测。
+            仅为列表中的 IP 添加有状态出站 TCP 和 UDP 放行（未指定端口表示该 IP
+            全部端口）。请手动切换 Clash 节点并复测。
           </p>
           <DialogFooter>
             <Button variant="outline" onClick={() => setModal("")}>
@@ -620,6 +754,42 @@ function App() {
             </Button>
             <Button onClick={() => act("apply")}>
               {open ? "启用并应用" : "应用"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={modal === "clear"}
+        onOpenChange={(v) => {
+          if (!v) setModal("");
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>清除规则并完全开放</DialogTitle>
+            <DialogDescription>
+              {vm?.name} · {nic?.name} · {nic?.switch}
+            </DialogDescription>
+          </DialogHeader>
+          <p>
+            将清除该虚拟网卡上的<strong>全部扩展 ACL</strong>
+            （包括默认拒绝、代理放行和 DHCP 规则），恢复为未保护状态。
+          </p>
+          {view?.status === "check" && (
+            <p>
+              当前网卡包含未接管的自定义或旧版规则，确认后将一并清除，之后即可重新添加代理
+              IP 启用白名单。
+            </p>
+          )}
+          <p>
+            清除后虚拟机内的所有入站和出站流量均不再受 Hyper-V 扩展 ACL 限制。
+          </p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setModal("")}>
+              取消
+            </Button>
+            <Button variant="destructive" onClick={() => act("clear_rules")}>
+              确认完全开放
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -634,8 +804,9 @@ function App() {
           <DialogHeader>
             <DialogTitle>验证虚拟机出口</DialogTitle>
             <DialogDescription>
-              在 {vm?.name} 的 Clash 中选中 {view?.endpoint}
-              ，然后在虚拟机终端运行以下命令。仅使用系统代理时，请按实际端口为
+              在 {vm?.name} 的 Clash 中选中已放行节点（
+              {currentEndpoints.join("、")}
+              ），然后在虚拟机终端运行以下命令。仅使用系统代理时，请按实际端口为
               curl 添加 --proxy http://127.0.0.1:端口。
             </DialogDescription>
           </DialogHeader>
