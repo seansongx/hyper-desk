@@ -1589,6 +1589,91 @@ td:first-child {
   margin-left: auto;
   flex-shrink: 0;
 }
+.update-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.update-settings-info {
+  display: grid;
+  gap: 6px;
+}
+.update-version-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 550;
+  background: #f1f5f5;
+  color: #485b61;
+}
+.update-pill.ok {
+  background: #e6f6ef;
+  color: #09654f;
+}
+.update-pill.available {
+  background: #e6f6ef;
+  color: var(--primary);
+}
+.update-summary {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  background: #f7f9f9;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.update-meta {
+  display: flex;
+  gap: 16px;
+  font-size: 12px;
+  color: #65767c;
+}
+.update-notes-wrap {
+  display: grid;
+  gap: 6px;
+}
+.update-notes {
+  max-height: 220px;
+  overflow: auto;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  font-family: inherit;
+}
+.update-progress {
+  display: grid;
+  gap: 8px;
+}
+.update-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.update-progress-track {
+  height: 8px;
+  background: #e8eded;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.update-progress-bar {
+  height: 100%;
+  background: var(--primary);
+  border-radius: 999px;
+  transition: width 160ms ease;
+}
 .empty {
   display: grid;
   justify-items: center;

@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
 import {
   CheckCircle2,
+  Download,
+  ExternalLink,
   FolderOpen,
   HardDrive,
+  RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
   SlidersHorizontal,
+  Sparkles,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,18 +21,30 @@ import {
   resolveImagesDir,
   resolveVmBasePath,
 } from "@/lib/settings";
-import type { AppSettings, HostInfo } from "@/lib/types";
+import type { AppSettings, AppUpdateInfo, HostInfo } from "@/lib/types";
 
 type SettingsViewProps = {
   settings: AppSettings;
   hostInfo?: HostInfo;
   onSave: (next: AppSettings) => void;
+  updateInfo?: AppUpdateInfo;
+  checkingUpdate: boolean;
+  updateError: string;
+  onCheckUpdate: () => void;
+  onOpenUpdateDialog: () => void;
+  onOpenReleasePage: (url?: string) => void;
 };
 
 export function SettingsView({
   settings,
   hostInfo,
   onSave,
+  updateInfo,
+  checkingUpdate,
+  updateError,
+  onCheckUpdate,
+  onOpenUpdateDialog,
+  onOpenReleasePage,
 }: SettingsViewProps) {
   const [vmBasePath, setVmBasePath] = useState(settings.vmBasePath);
   const [imagesDir, setImagesDir] = useState(settings.imagesDir);
@@ -412,6 +428,71 @@ export function SettingsView({
             默认启用 TPM 2.0（仅第 2 代虚拟机支持，安装 Windows 11 必需）
           </span>
         </label>
+      </section>
+
+      <section className="settings-section">
+        <div className="images-section-head">
+          <h2>
+            <Sparkles size={18} />
+            版本与更新
+          </h2>
+          <small>启动时自动检查 GitHub Releases 最新版本</small>
+        </div>
+
+        <div className="update-settings-row">
+          <div className="update-settings-info">
+            <div className="update-version-row">
+              <strong>当前版本 v{updateInfo?.currentVersion ?? "0.1.0"}</strong>
+              {updateInfo?.hasUpdate ? (
+                <span className="update-pill available">
+                  发现新版本 v{updateInfo.latestVersion}
+                </span>
+              ) : updateInfo?.noReleases ? (
+                <span className="update-pill">仓库尚无已发布的 Release</span>
+              ) : updateInfo ? (
+                <span className="update-pill ok">已是最新版本</span>
+              ) : null}
+            </div>
+            <small className="settings-hint">
+              更新源：<code>seansongx/hyper-desk</code>（GitHub Releases）
+            </small>
+          </div>
+          <div className="list-controls">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={checkingUpdate}
+              onClick={onCheckUpdate}
+            >
+              <RefreshCw
+                size={15}
+                className={checkingUpdate ? "animate-spin" : ""}
+              />
+              {checkingUpdate ? "检查中…" : "检查更新"}
+            </Button>
+            {updateInfo?.hasUpdate && (
+              <Button type="button" onClick={onOpenUpdateDialog}>
+                <Download size={15} />
+                立即更新
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenReleasePage(updateInfo?.releaseUrl)}
+            >
+              <ExternalLink size={15} />
+              GitHub Releases
+            </Button>
+          </div>
+        </div>
+
+        {updateError && (
+          <div className="dialog-error" role="alert">
+            <ShieldAlert size={16} />
+            <span>{updateError}</span>
+          </div>
+        )}
       </section>
     </div>
   );

@@ -10,6 +10,7 @@
 - **镜像管理**：管理缓存目录与本地导入的 ISO 镜像，自动读取 ISO 9660 卷标与文件名识别系统分组、版本、架构与语言；支持从清华 / 南大 / 官方源下载 Linux ISO 或通过内置微软官网窗口获取 Windows 11 地区镜像，一键带入新建 VM 弹窗。
 - **出站 IP 白名单**：通过 Hyper-V Extended Port ACL 在宿主机侧限制指定虚拟机的出站流量（双向默认拒绝 + 有状态出站 TCP/UDP 放行 + 可选最小范围 DHCP 规则），支持变更前预览、过期校验、回读确认与一键恢复完全开放。
 - **默认值与设置**：自定义新建虚拟机默认参数（交换机、代数、CPU、内存、动态内存、嵌套虚拟化、TPM 2.0、空白盘上限）、虚拟机默认保存位置与独立的镜像保存目录。
+- **自动更新**：启动时自动检查 GitHub Releases 最新版本（也可在「设置 → 版本与更新」手动检查），支持 SHA-256 校验与一键升级重启（便携版自动替换 EXE，安装版静默/引导运行 NSIS 或 MSI 安装包）。
 
 ## 使用
 
@@ -63,10 +64,26 @@ npm test                         # 内存模拟 ACL，禁止调用真实 Hyper-V
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/dev-access.ps1  # 普通子进程模拟 UAC
 cargo test --manifest-path src-tauri/Cargo.toml --release
 npx playwright test              # 本机 Edge，先停止独立 Vite 服务
-npm run tauri build -- --no-bundle
+npm run tauri build              # 打包便携 EXE + NSIS/MSI 安装包
+npm run tauri build -- --no-bundle  # 仅打包独立便携 EXE
 ```
 
-发布版嵌入前端和固定脚本，输出独立 EXE。请只对可信构建提权，勿用管理员权限启动开发服务器。
+发布版嵌入前端和固定脚本，输出独立 EXE 与 Windows 安装包（NSIS / MSI）。请只对可信构建提权，勿用管理员权限启动开发服务器。
+
+### 自动发布
+
+推送 `v*` 标签（如 `v0.2.0`）会触发 [.github/workflows/release.yml](.github/workflows/release.yml)，在 `windows-latest` 上校验版本号、运行测试并构建，然后直接公开发布以下产物到 GitHub Releases（含自动生成的更新说明与校验文件）：
+
+- `HyperDesk_<version>_x64-portable.exe`（单文件便携版）
+- `HyperDesk_<version>_x64-setup.exe`（NSIS 安装包）
+- `HyperDesk_<version>_x64_en-US.msi`（MSI 安装包）
+- `SHA256SUMS.txt`
+
+发版前请同步更新以下三处版本号并保持与标签一致（不含 `v` 前缀）：
+
+- `package.json`
+- `src-tauri/tauri.conf.json`
+- `src-tauri/Cargo.toml`
 
 ## 开源协议
 

@@ -1,6 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AppUpdateInfo,
+  AppUpdateProgress,
   CreateVmInput,
   DeleteInfo,
   DeleteVmInput,
@@ -11,6 +13,7 @@ import type {
   ImageCatalog,
   ImageRegion,
   InspectedIso,
+  InstallUpdateResult,
   MirrorSource,
   PowerAction,
   Probes,
@@ -113,6 +116,25 @@ export const api = {
         window.removeEventListener("demo-iso-download-progress", listener);
     }
     return listen<DownloadProgress>("iso-download-progress", (event) => {
+      handler(event.payload);
+    });
+  },
+  checkAppUpdate: () => call<AppUpdateInfo>("check_app_update"),
+  installAppUpdate: () => call<InstallUpdateResult>("install_app_update"),
+  openReleasePage: (url?: string) =>
+    call<{ opened: boolean }>("open_release_page", { url }),
+  onAppUpdateProgress: async (
+    handler: (progress: AppUpdateProgress) => void,
+  ): Promise<() => void> => {
+    if (isDemoMode) {
+      const listener = (event: Event) => {
+        handler((event as CustomEvent<AppUpdateProgress>).detail);
+      };
+      window.addEventListener("demo-app-update-progress", listener);
+      return () =>
+        window.removeEventListener("demo-app-update-progress", listener);
+    }
+    return listen<AppUpdateProgress>("app-update-progress", (event) => {
       handler(event.payload);
     });
   },

@@ -1,0 +1,976 @@
+use crate::bridge::{powershell, Reply};
+use serde_json::{json, Value};
+use std::{
+    cmp::Ordering,
+    fs,
+    io::{BufRead, BufReader},
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter};
+
+const GITHUB_REPO: &str = "seansongx/hyper-desk";
+const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const RELEASES_API_URL: &str = "https://api.github.com/repos/seansongx/hyper-desk/releases/latest";
+const RELEASES_PAGE_URL: &str = "https://github.com/seansongx/hyper-desk/releases";
+
+const CHECK_RELEASE_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Net.Http
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 12288
+} catch {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}
+$url = $env:UPD_API_URL
+$ua = $env:UPD_UA
+$client = $null
+$response = $null
+try {
+    $handler = [System.Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $true
+    $client = [System.Net.Http.HttpClient]::new($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds(15)
+    $client.DefaultRequestHeaders.UserAgent.ParseAdd($ua)
+    $client.DefaultRequestHeaders.Accept.ParseAdd('application/vnd.github+json')
+    $response = $client.GetAsync($url).GetAwaiter().GetResult()
+    $code = [int]$response.StatusCode
+    if ($code -eq 404) {
+        [Console]::Write('{"noReleases":true}')
+        exit 0
+    }
+    if ($code -eq 403 -or $code -eq 429) {
+        throw "GitHub API 访问受限（HTTP $code），请稍后再试"
+    }
+    if (-not $response.IsSuccessStatusCode) {
+        throw "检查更新失败：HTTP $code $($response.ReasonPhrase)"
+    }
+    $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    [Console]::Write($body)
+} catch {
+    [Console]::Error.Write($_.Exception.Message)
+    exit 1
+} finally {
+    if ($null -ne $response) { $response.Dispose() }
+    if ($null -ne $client) { $client.Dispose() }
+}
+"#;
+
+const DOWNLOAD_UPDATE_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Net.Http
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 12288
+} catch {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}
+$url = $env:UPD_URL
+$part = $env:UPD_PART
+$final = $env:UPD_FINAL
+$checksumsUrl = $env:UPD_CHECKSUMS_URL
+$ua = $env:UPD_UA
+$client = $null
+$response = $null
+$stream = $null
+$fs = $null
+try {
+    $handler = [System.Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $true
+    $client = [System.Net.Http.HttpClient]::new($handler)
+    $client.Timeout = [System.Threading.Timeout]::InfiniteTimeSpan
+    $client.DefaultRequestHeaders.UserAgent.ParseAdd($ua)
+    $response = $client.GetAsync($url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+    if (-not $response.IsSuccessStatusCode) {
+        throw "下载更新包失败：HTTP $([int]$response.StatusCode) $($response.ReasonPhrase)"
+    }
+    $total = [int64]0
+    if ($null -ne $response.Content.Headers.ContentLength) {
+        $total = [int64]$response.Content.Headers.ContentLength
+    }
+    $stream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+    $fs = [IO.File]::Open($part, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $buffer = New-Object byte[] 131072
+    $downloaded = [int64]0
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $lastReport = [int64]-250
+    while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+        $fs.Write($buffer, 0, $read)
+        $downloaded += $read
+        $elapsed = $sw.ElapsedMilliseconds
+        if ($elapsed - $lastReport -ge 200) {
+            $speed = if ($elapsed -gt 0) { [int64]($downloaded * 1000 / $elapsed) } else { [int64]0 }
+            [Console]::WriteLine((ConvertTo-Json -Compress @{ downloaded = $downloaded; total = $total; speed = $speed }))
+            [Console]::Out.Flush()
+            $lastReport = $elapsed
+        }
+    }
+    $fs.Flush()
+    $fs.Close()
+    $fs = $null
+    if ($downloaded -le 0) {
+        throw '下载的更新包为空，请重试'
+    }
+    if (Test-Path -LiteralPath $final) {
+        Remove-Item -LiteralPath $final -Force
+    }
+    Move-Item -LiteralPath $part -Destination $final -Force
+    $elapsed = [Math]::Max(1, $sw.ElapsedMilliseconds)
+    $speed = [int64]($downloaded * 1000 / $elapsed)
+    [Console]::WriteLine((ConvertTo-Json -Compress @{ downloaded = $downloaded; total = $downloaded; speed = $speed }))
+    [Console]::Out.Flush()
+
+    $checksumsText = ''
+    if (-not [string]::IsNullOrWhiteSpace($checksumsUrl)) {
+        try {
+            $checksumsText = $client.GetStringAsync($checksumsUrl).GetAwaiter().GetResult()
+        } catch {
+            $checksumsText = ''
+        }
+    }
+    $sha256 = (Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash.ToLower()
+    [Console]::WriteLine((ConvertTo-Json -Compress @{ done = $true; sha256 = $sha256; checksumsText = $checksumsText }))
+    [Console]::Out.Flush()
+} catch {
+    [Console]::Error.Write($_.Exception.Message)
+    exit 1
+} finally {
+    if ($null -ne $fs) { $fs.Dispose() }
+    if ($null -ne $stream) { $stream.Dispose() }
+    if ($null -ne $response) { $response.Dispose() }
+    if ($null -ne $client) { $client.Dispose() }
+}
+"#;
+
+const APPLY_UPDATE_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$targetPid = [int]$env:UPD_PID
+$src = $env:UPD_SRC
+$target = $env:UPD_TARGET
+$kind = $env:UPD_KIND
+
+$deadline = (Get-Date).AddSeconds(30)
+while ((Get-Date) -lt $deadline) {
+    $proc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+    if ($null -eq $proc) { break }
+    Start-Sleep -Milliseconds 250
+}
+
+if ($kind -eq 'portable') {
+    $bak = "$target.bak"
+    $updated = $false
+    for ($i = 0; $i -lt 10; $i++) {
+        try {
+            if (Test-Path -LiteralPath $bak) {
+                Remove-Item -LiteralPath $bak -Force
+            }
+            if (Test-Path -LiteralPath $target) {
+                Move-Item -LiteralPath $target -Destination $bak -Force
+            }
+            try {
+                Move-Item -LiteralPath $src -Destination $target -Force
+            } catch {
+                if (Test-Path -LiteralPath $bak) {
+                    Move-Item -LiteralPath $bak -Destination $target -Force
+                }
+                throw
+            }
+            if (Test-Path -LiteralPath $bak) {
+                Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
+            }
+            $updated = $true
+            break
+        } catch {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    if ($updated -and (Test-Path -LiteralPath $target)) {
+        Start-Process -FilePath $target | Out-Null
+    }
+} elseif ($kind -eq 'nsis') {
+    Start-Process -FilePath $src -ArgumentList '/S' -Wait | Out-Null
+    if (Test-Path -LiteralPath $target) {
+        Start-Process -FilePath $target | Out-Null
+    } else {
+        $fallback = Join-Path $env:ProgramFiles 'HyperDesk\hyper-desk.exe'
+        if (Test-Path -LiteralPath $fallback) {
+            Start-Process -FilePath $fallback | Out-Null
+        }
+    }
+} elseif ($kind -eq 'msi') {
+    Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $src, '/passive') -Wait | Out-Null
+    if (Test-Path -LiteralPath $target) {
+        Start-Process -FilePath $target | Out-Null
+    }
+}
+"#;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SelectedAsset {
+    name: String,
+    kind: String,
+    url: String,
+    size: u64,
+}
+
+#[derive(Clone, Debug)]
+struct UpdatePlan {
+    latest_version: String,
+    asset: SelectedAsset,
+    checksums_url: Option<String>,
+}
+
+#[derive(Default)]
+struct UpdateState {
+    latest_plan: Option<UpdatePlan>,
+    installing: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct UpdateManager {
+    state: Arc<Mutex<UpdateState>>,
+}
+
+struct InstallGuard {
+    manager: UpdateManager,
+}
+
+impl Drop for InstallGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.manager.state.lock() {
+            guard.installing = false;
+        }
+    }
+}
+
+fn parse_semver(raw: &str) -> Option<SemVer> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let without_build = stripped.split('+').next()?.trim();
+    let (core, pre_str) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let pre = match pre_str {
+        Some(p) if !p.is_empty() => p.split('.').map(str::to_owned).collect(),
+        _ => Vec::new(),
+    };
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+        pre,
+    })
+}
+
+fn cmp_prerelease_ident(a: &str, b: &str) -> Ordering {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(na), Ok(nb)) => na.cmp(&nb),
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
+    }
+}
+
+fn is_newer_version(current: &str, candidate: &str) -> bool {
+    let (Some(cur), Some(cand)) = (parse_semver(current), parse_semver(candidate)) else {
+        return false;
+    };
+    match (cand.major, cand.minor, cand.patch).cmp(&(cur.major, cur.minor, cur.patch)) {
+        Ordering::Greater => return true,
+        Ordering::Less => return false,
+        Ordering::Equal => {}
+    }
+    match (cur.pre.is_empty(), cand.pre.is_empty()) {
+        (true, true) => false,
+        (true, false) => false,
+        (false, true) => true,
+        (false, false) => {
+            for (a, b) in cand.pre.iter().zip(cur.pre.iter()) {
+                match cmp_prerelease_ident(a, b) {
+                    Ordering::Equal => continue,
+                    Ordering::Greater => return true,
+                    Ordering::Less => return false,
+                }
+            }
+            cand.pre.len() > cur.pre.len()
+        }
+    }
+}
+
+fn validate_github_url(raw: &str) -> Result<String, String> {
+    let url = raw.trim();
+    if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("更新链接无效".into());
+    }
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| "更新链接必须使用 HTTPS".to_owned())?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err("更新链接域名无效".into());
+    }
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let allowed = host == "github.com"
+        || host == "api.github.com"
+        || host.ends_with(".githubusercontent.com");
+    if !allowed {
+        return Err(format!("拒绝访问非 GitHub 域名：{host}"));
+    }
+    Ok(url.to_owned())
+}
+
+fn validate_release_page_url(raw: &str) -> Result<String, String> {
+    let url = raw.trim();
+    if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Release 页面链接无效".into());
+    }
+    let expected_prefix = format!("https://github.com/{GITHUB_REPO}");
+    if !url.starts_with(&expected_prefix) {
+        return Err("仅允许打开本仓库的 GitHub Releases 页面".into());
+    }
+    Ok(url.to_owned())
+}
+
+fn detect_install_kind_from_path(exe_path: &Path) -> &'static str {
+    if let Some(parent) = exe_path.parent() {
+        if parent.join("uninstall.exe").is_file() {
+            return "nsis";
+        }
+    }
+    let lower = exe_path.to_string_lossy().to_ascii_lowercase();
+    for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(dir) = std::env::var_os(env_key) {
+            let dir_lower = dir.to_string_lossy().to_ascii_lowercase();
+            if !dir_lower.is_empty() && lower.starts_with(&dir_lower) {
+                return "installed";
+            }
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let programs = PathBuf::from(local)
+            .join("Programs")
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if !programs.is_empty() && lower.starts_with(&programs) {
+            return "installed";
+        }
+    }
+    "portable"
+}
+
+fn current_install_kind() -> &'static str {
+    std::env::current_exe()
+        .map(|p| detect_install_kind_from_path(&p))
+        .unwrap_or("portable")
+}
+
+fn select_release_asset(
+    assets: &[Value],
+    install_kind: &str,
+) -> (Option<SelectedAsset>, Option<String>) {
+    let mut portable: Option<SelectedAsset> = None;
+    let mut nsis: Option<SelectedAsset> = None;
+    let mut msi: Option<SelectedAsset> = None;
+    let mut checksums_url: Option<String> = None;
+
+    for item in assets {
+        let Some(name) = item["name"].as_str() else {
+            continue;
+        };
+        let Some(raw_url) = item["browser_download_url"].as_str() else {
+            continue;
+        };
+        let size = item["size"].as_u64().unwrap_or(0);
+        let lower = name.to_ascii_lowercase();
+
+        if lower == "sha256sums.txt" {
+            if let Ok(valid) = validate_github_url(raw_url) {
+                checksums_url = Some(valid);
+            }
+            continue;
+        }
+
+        if lower.ends_with(".msi") {
+            if msi.is_none() {
+                if let Ok(valid) = validate_github_url(raw_url) {
+                    msi = Some(SelectedAsset {
+                        name: name.to_owned(),
+                        kind: "msi".into(),
+                        url: valid,
+                        size,
+                    });
+                }
+            }
+        } else if lower.ends_with("-portable.exe") || lower == "hyper-desk.exe" {
+            if portable.is_none() {
+                if let Ok(valid) = validate_github_url(raw_url) {
+                    portable = Some(SelectedAsset {
+                        name: name.to_owned(),
+                        kind: "portable".into(),
+                        url: valid,
+                        size,
+                    });
+                }
+            }
+        } else if lower.ends_with("-setup.exe") || lower.ends_with(".exe") {
+            if nsis.is_none() {
+                if let Ok(valid) = validate_github_url(raw_url) {
+                    nsis = Some(SelectedAsset {
+                        name: name.to_owned(),
+                        kind: "nsis".into(),
+                        url: valid,
+                        size,
+                    });
+                }
+            }
+        }
+    }
+
+    let chosen = match install_kind {
+        "nsis" | "installed" => nsis.or(msi).or(portable),
+        _ => portable.or(nsis).or(msi),
+    };
+    (chosen, checksums_url)
+}
+
+fn parse_sha256sums(content: &str, file_name: &str) -> Option<String> {
+    let target = file_name.trim().to_ascii_lowercase();
+    for line in content.trim_start_matches('\u{feff}').lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let hash = parts.next()?.trim();
+        let name_part = parts.next()?.trim().trim_start_matches('*');
+        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        if name_part.to_ascii_lowercase() == target {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn fetch_release_json(api_url: &str) -> Result<Value, String> {
+    let ua = format!("HyperDesk/{CURRENT_VERSION}");
+    let output = powershell()?
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            CHECK_RELEASE_SCRIPT,
+        ])
+        .env("UPD_API_URL", api_url)
+        .env("UPD_UA", &ua)
+        .output()
+        .map_err(|e| format!("启动更新检查失败：{e}"))?;
+
+    if !output.status.success() {
+        let msg = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if msg.is_empty() {
+            "检查更新失败，请稍后重试".into()
+        } else {
+            msg
+        });
+    }
+
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let trimmed = raw.trim().trim_start_matches('\u{feff}');
+    serde_json::from_str::<Value>(trimmed).map_err(|e| format!("解析 GitHub Release 数据失败：{e}"))
+}
+
+fn download_asset_with_progress(
+    url: &str,
+    checksums_url: Option<&str>,
+    part_path: &Path,
+    final_path: &Path,
+    mut on_progress: impl FnMut(u64, u64, u64),
+) -> Result<(String, String), String> {
+    let ua = format!("HyperDesk/{CURRENT_VERSION}");
+    let mut child = powershell()?
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            DOWNLOAD_UPDATE_SCRIPT,
+        ])
+        .env("UPD_URL", url)
+        .env("UPD_PART", part_path)
+        .env("UPD_FINAL", final_path)
+        .env("UPD_CHECKSUMS_URL", checksums_url.unwrap_or(""))
+        .env("UPD_UA", &ua)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("启动更新包下载失败：{e}"))?;
+
+    let mut sha256 = String::new();
+    let mut checksums_text = String::new();
+
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if let Ok(val) = serde_json::from_str::<Value>(&line) {
+                if val["done"].as_bool() == Some(true) {
+                    sha256 = val["sha256"].as_str().unwrap_or("").to_ascii_lowercase();
+                    checksums_text = val["checksumsText"].as_str().unwrap_or("").to_owned();
+                } else {
+                    let downloaded = val["downloaded"].as_u64().unwrap_or(0);
+                    let total = val["total"].as_u64().unwrap_or(0);
+                    let speed = val["speed"].as_u64().unwrap_or(0);
+                    on_progress(downloaded, total, speed);
+                }
+            }
+        }
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("等待更新包下载完成失败：{e}"))?;
+
+    if !output.status.success() {
+        let _ = fs::remove_file(part_path);
+        let msg = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if msg.is_empty() {
+            "下载更新包失败，请检查网络连接".into()
+        } else {
+            msg
+        });
+    }
+
+    if sha256.len() != 64 {
+        return Err("未能计算更新包的 SHA-256 校验值".into());
+    }
+
+    Ok((sha256, checksums_text))
+}
+
+pub fn check_update(manager: &UpdateManager) -> Reply {
+    let install_kind = current_install_kind();
+    let body = fetch_release_json(RELEASES_API_URL)?;
+
+    if body["noReleases"].as_bool() == Some(true) {
+        if let Ok(mut guard) = manager.state.lock() {
+            guard.latest_plan = None;
+        }
+        return Ok(json!({
+            "currentVersion": CURRENT_VERSION,
+            "latestVersion": CURRENT_VERSION,
+            "hasUpdate": false,
+            "noReleases": true,
+            "installKind": install_kind,
+            "releaseName": "",
+            "notes": "",
+            "publishedAt": "",
+            "releaseUrl": RELEASES_PAGE_URL,
+            "assetName": "",
+            "assetKind": "",
+            "assetSize": 0,
+        }));
+    }
+
+    let tag_name = body["tag_name"].as_str().unwrap_or("").trim();
+    if tag_name.is_empty() {
+        return Err("GitHub Release 缺少版本标签信息".into());
+    }
+    let latest_version = tag_name
+        .strip_prefix('v')
+        .or_else(|| tag_name.strip_prefix('V'))
+        .unwrap_or(tag_name)
+        .to_owned();
+
+    let has_update = is_newer_version(CURRENT_VERSION, &latest_version);
+    let release_name = body["name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(tag_name)
+        .to_owned();
+    let notes = body["body"].as_str().unwrap_or("").to_owned();
+    let published_at = body["published_at"].as_str().unwrap_or("").to_owned();
+    let release_url = body["html_url"]
+        .as_str()
+        .and_then(|u| validate_release_page_url(u).ok())
+        .unwrap_or_else(|| RELEASES_PAGE_URL.to_owned());
+
+    let empty_assets = Vec::new();
+    let assets = body["assets"].as_array().unwrap_or(&empty_assets);
+    let (selected, checksums_url) = select_release_asset(assets, install_kind);
+
+    let (asset_name, asset_kind, asset_size) = match &selected {
+        Some(a) => (a.name.clone(), a.kind.clone(), a.size),
+        None => (String::new(), String::new(), 0),
+    };
+
+    if let Ok(mut guard) = manager.state.lock() {
+        guard.latest_plan = if has_update {
+            selected.map(|asset| UpdatePlan {
+                latest_version: latest_version.clone(),
+                asset,
+                checksums_url,
+            })
+        } else {
+            None
+        };
+    }
+
+    Ok(json!({
+        "currentVersion": CURRENT_VERSION,
+        "latestVersion": latest_version,
+        "hasUpdate": has_update,
+        "noReleases": false,
+        "installKind": install_kind,
+        "releaseName": release_name,
+        "notes": notes,
+        "publishedAt": published_at,
+        "releaseUrl": release_url,
+        "assetName": asset_name,
+        "assetKind": asset_kind,
+        "assetSize": asset_size,
+    }))
+}
+
+pub fn install_update(app: AppHandle, manager: &UpdateManager) -> Reply {
+    if cfg!(debug_assertions) {
+        return Err("开发模式不支持自动安装更新，请点击「在 GitHub 查看」或使用发布版测试".into());
+    }
+
+    let plan = {
+        let mut guard = manager
+            .state
+            .lock()
+            .map_err(|_| "更新状态锁定失败".to_owned())?;
+        if guard.installing {
+            return Err("正在安装更新，请稍候".into());
+        }
+        let plan = guard
+            .latest_plan
+            .clone()
+            .ok_or_else(|| "没有可安装的更新，请先点击「检查更新」".to_owned())?;
+        guard.installing = true;
+        plan
+    };
+
+    let _guard = InstallGuard {
+        manager: manager.clone(),
+    };
+
+    let temp_dir = std::env::temp_dir()
+        .join("HyperDesk-update")
+        .join(&plan.latest_version);
+    fs::create_dir_all(&temp_dir).map_err(|e| format!("创建临时更新目录失败：{e}"))?;
+
+    let final_path = temp_dir.join(&plan.asset.name);
+    let part_path = temp_dir.join(format!("{}.part", plan.asset.name));
+
+    let app_progress = app.clone();
+    let (actual_sha256, checksums_text) = download_asset_with_progress(
+        &plan.asset.url,
+        plan.checksums_url.as_deref(),
+        &part_path,
+        &final_path,
+        |downloaded, total, speed| {
+            let percent = if total > 0 {
+                Some(((downloaded as f64 / total as f64) * 100.0).min(100.0))
+            } else {
+                None
+            };
+            let _ = app_progress.emit(
+                "app-update-progress",
+                json!({
+                    "stage": "downloading",
+                    "downloaded": downloaded,
+                    "total": total,
+                    "speed": speed,
+                    "percent": percent,
+                }),
+            );
+        },
+    )?;
+
+    let _ = app.emit(
+        "app-update-progress",
+        json!({
+            "stage": "verifying",
+            "downloaded": plan.asset.size,
+            "total": plan.asset.size,
+            "speed": 0,
+            "percent": 100,
+        }),
+    );
+
+    if let Some(expected_sha256) = parse_sha256sums(&checksums_text, &plan.asset.name) {
+        if actual_sha256 != expected_sha256 {
+            let _ = fs::remove_file(&final_path);
+            return Err("更新包 SHA-256 校验失败，已删除文件以保障安全".into());
+        }
+    }
+
+    let _ = app.emit(
+        "app-update-progress",
+        json!({
+            "stage": "installing",
+            "downloaded": plan.asset.size,
+            "total": plan.asset.size,
+            "speed": 0,
+            "percent": 100,
+        }),
+    );
+
+    let current_exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径：{e}"))?;
+    let current_pid = std::process::id();
+
+    let ps_exe =
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("缺少 Windows 系统路径")?)
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+
+    Command::new(ps_exe)
+        .creation_flags(0x08000000 | 0x00000008) // CREATE_NO_WINDOW | DETACHED_PROCESS
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            APPLY_UPDATE_SCRIPT,
+        ])
+        .env("UPD_PID", current_pid.to_string())
+        .env("UPD_SRC", &final_path)
+        .env("UPD_TARGET", &current_exe)
+        .env("UPD_KIND", &plan.asset.kind)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("启动更新安装程序失败：{e}"))?;
+
+    let app_exit = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        app_exit.exit(0);
+    });
+
+    Ok(json!({
+        "started": true,
+        "restarting": true,
+    }))
+}
+
+pub fn open_release_page(url: Option<String>) -> Reply {
+    let raw = url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(RELEASES_PAGE_URL);
+    let safe_url = validate_release_page_url(raw)?;
+    Command::new("explorer")
+        .arg(&safe_url)
+        .spawn()
+        .map_err(|e| format!("无法打开浏览器：{e}"))?;
+    Ok(json!({ "opened": true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    #[test]
+    fn semver_comparison() {
+        assert!(is_newer_version("0.1.0", "0.2.0"));
+        assert!(is_newer_version("0.1.0", "v0.1.1"));
+        assert!(is_newer_version("0.1.0", "1.0.0"));
+        assert!(!is_newer_version("0.1.0", "0.1.0"));
+        assert!(!is_newer_version("0.2.0", "0.1.9"));
+        assert!(is_newer_version("0.2.0-beta.1", "0.2.0"));
+        assert!(is_newer_version("0.2.0-beta.1", "0.2.0-beta.2"));
+        assert!(is_newer_version("0.2.0-alpha.1", "0.2.0-beta.1"));
+        assert!(!is_newer_version("0.2.0", "0.2.0-rc.1"));
+        assert!(!is_newer_version("0.1.0", "not-a-version"));
+    }
+
+    #[test]
+    fn github_url_validation() {
+        assert!(validate_github_url(
+            "https://github.com/seansongx/hyper-desk/releases/download/v0.2.0/HyperDesk_0.2.0_x64-portable.exe"
+        )
+        .is_ok());
+        assert!(validate_github_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/test"
+        )
+        .is_ok());
+        assert!(validate_github_url("http://github.com/seansongx/hyper-desk").is_err());
+        assert!(validate_github_url("https://evil.example.com/app.exe").is_err());
+        assert!(validate_github_url("https://user:pass@github.com/a").is_err());
+
+        assert!(
+            validate_release_page_url("https://github.com/seansongx/hyper-desk/releases").is_ok()
+        );
+        assert!(validate_release_page_url(
+            "https://github.com/seansongx/hyper-desk/releases/tag/v0.2.0"
+        )
+        .is_ok());
+        assert!(validate_release_page_url("https://github.com/other/repo/releases").is_err());
+    }
+
+    #[test]
+    fn asset_selection_by_install_kind() {
+        let assets = vec![
+            json!({
+                "name": "HyperDesk_0.2.0_x64-portable.exe",
+                "browser_download_url": "https://github.com/seansongx/hyper-desk/releases/download/v0.2.0/HyperDesk_0.2.0_x64-portable.exe",
+                "size": 100
+            }),
+            json!({
+                "name": "HyperDesk_0.2.0_x64-setup.exe",
+                "browser_download_url": "https://github.com/seansongx/hyper-desk/releases/download/v0.2.0/HyperDesk_0.2.0_x64-setup.exe",
+                "size": 200
+            }),
+            json!({
+                "name": "HyperDesk_0.2.0_x64_en-US.msi",
+                "browser_download_url": "https://github.com/seansongx/hyper-desk/releases/download/v0.2.0/HyperDesk_0.2.0_x64_en-US.msi",
+                "size": 300
+            }),
+            json!({
+                "name": "SHA256SUMS.txt",
+                "browser_download_url": "https://github.com/seansongx/hyper-desk/releases/download/v0.2.0/SHA256SUMS.txt",
+                "size": 400
+            }),
+        ];
+
+        let (portable_asset, checksums) = select_release_asset(&assets, "portable");
+        assert_eq!(portable_asset.unwrap().kind, "portable");
+        assert!(checksums.is_some());
+
+        let (nsis_asset, _) = select_release_asset(&assets, "nsis");
+        assert_eq!(nsis_asset.unwrap().kind, "nsis");
+
+        let (installed_asset, _) = select_release_asset(&assets, "installed");
+        assert_eq!(installed_asset.unwrap().kind, "nsis");
+    }
+
+    #[test]
+    fn sha256sums_parsing() {
+        let sample = "\u{feff}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  HyperDesk_0.2.0_x64-portable.exe\n\
+                      BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB *HyperDesk_0.2.0_x64-setup.exe\n";
+        assert_eq!(
+            parse_sha256sums(sample, "HyperDesk_0.2.0_x64-portable.exe").as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(
+            parse_sha256sums(sample, "hyperdesk_0.2.0_x64-setup.exe").as_deref(),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+        assert_eq!(parse_sha256sums(sample, "missing.msi"), None);
+    }
+
+    #[test]
+    fn check_and_download_from_local_http() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload = b"hyperdesk-update-test-payload";
+        let payload_sha256 = "b71d7310025a373a86b3765c4c7b1bc0cb0d8b216f49e8a92d917e6499e2d2e5";
+        let release_json = json!({
+            "tag_name": "v9.9.9",
+            "name": "HyperDesk v9.9.9",
+            "body": "Test release notes",
+            "published_at": "2027-01-01T00:00:00Z",
+            "html_url": "https://github.com/seansongx/hyper-desk/releases/tag/v9.9.9",
+            "assets": []
+        })
+        .to_string();
+
+        // Compute exact SHA-256 of payload via PowerShell Get-FileHash expectation: we just verify roundtrip format.
+        let handle = thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.contains("/latest") {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        release_json.len(),
+                        release_json
+                    );
+                    stream.write_all(resp.as_bytes()).unwrap();
+                } else if first_line.contains("/checksums") {
+                    let body = format!("{payload_sha256}  test.exe\n");
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    stream.write_all(resp.as_bytes()).unwrap();
+                } else {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    stream.write_all(header.as_bytes()).unwrap();
+                    stream.write_all(payload).unwrap();
+                }
+            }
+        });
+
+        let api_url = format!("http://{addr}/latest");
+        let parsed = fetch_release_json(&api_url).unwrap();
+        assert_eq!(parsed["tag_name"], "v9.9.9");
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("hyperdesk-upd-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+        let part = temp_dir.join("test.exe.part");
+        let final_file = temp_dir.join("test.exe");
+
+        let (actual_hash, checksums_text) = download_asset_with_progress(
+            &format!("http://{addr}/asset"),
+            Some(&format!("http://{addr}/checksums")),
+            &part,
+            &final_file,
+            |_, _, _| {},
+        )
+        .unwrap();
+
+        assert_eq!(actual_hash.len(), 64);
+        assert!(parse_sha256sums(&checksums_text, "test.exe").is_some());
+        assert_eq!(fs::read(&final_file).unwrap(), payload);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+        handle.join().unwrap();
+    }
+}

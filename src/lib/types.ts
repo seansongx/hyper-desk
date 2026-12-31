@@ -113,7 +113,8 @@ export type AppSettings = {
   defaultDiskGb: number;
 };
 
-export type ModalKind = "" | "create" | "delete" | "turnoff" | "outbound";
+export type ModalKind =
+  "" | "create" | "delete" | "turnoff" | "outbound" | "update";
 
 export type ImageRegion = "cn" | "us" | "kr" | "jp";
 
@@ -221,4 +222,32 @@ export type DownloadResult = {
   region: ImageRegion | "";
   path: string;
   sizeBytes: number;
+};
+
+export type AppUpdateInfo = {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  noReleases: boolean;
+  installKind: "portable" | "nsis" | "installed";
+  releaseName: string;
+  notes: string;
+  publishedAt: string;
+  releaseUrl: string;
+  assetName: string;
+  assetKind: "" | "portable" | "nsis" | "msi";
+  assetSize: number;
+};
+
+export type AppUpdateProgress = {
+  stage: "downloading" | "verifying" | "installing";
+  downloaded: number;
+  total: number;
+  speed: number;
+  percent: number | null;
+};
+
+export type InstallUpdateResult = {
+  started: boolean;
+  restarting: boolean;
 };

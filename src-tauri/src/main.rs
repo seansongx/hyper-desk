@@ -5,6 +5,7 @@ mod bridge;
 #[cfg(dev)]
 mod dev_session;
 mod images;
+mod updater;
 mod validation;
 
 use acl::{probe_all, PlanAction, PlanStore};
@@ -12,6 +13,7 @@ use bridge::{call, worker, Reply};
 use images::DownloadManager;
 use serde_json::{json, Value};
 use tauri::State;
+use updater::UpdateManager;
 use uuid::Uuid;
 use validation::{
     parse_machine_id, parse_targets, targets_json, validate_create_vm_spec, validate_power_action,
@@ -236,10 +238,28 @@ async fn open_images_dir(images_dir: String) -> Reply {
     worker(move || images::open_images_dir(&images_dir)).await
 }
 
+#[tauri::command]
+async fn check_app_update(updates: State<'_, UpdateManager>) -> Reply {
+    let manager = updates.inner().clone();
+    worker(move || updater::check_update(&manager)).await
+}
+
+#[tauri::command]
+async fn install_app_update(app: tauri::AppHandle, updates: State<'_, UpdateManager>) -> Reply {
+    let manager = updates.inner().clone();
+    worker(move || updater::install_update(app, &manager)).await
+}
+
+#[tauri::command]
+async fn open_release_page(url: Option<String>) -> Reply {
+    worker(move || updater::open_release_page(url)).await
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(PlanStore::default())
         .manage(DownloadManager::default())
+        .manage(UpdateManager::default())
         .invoke_handler(tauri::generate_handler![
             list_vms,
             host_info,
@@ -259,6 +279,9 @@ fn main() {
             open_images_dir,
             pick_local_iso,
             inspect_local_isos,
+            check_app_update,
+            install_app_update,
+            open_release_page,
             read_rules,
             preview,
             apply,

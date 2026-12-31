@@ -51,7 +51,9 @@ const machines: MockVm[] = [
     nestedVirtualization: false,
     tpmEnabled: false,
     path: "D:\\Dev\\VMs\\Ubuntu-Lab",
-    disks: [{ path: "D:\\Dev\\VMs\\Ubuntu-Lab\\Virtual Hard Disks\\Ubuntu-Lab.vhdx" }],
+    disks: [
+      { path: "D:\\Dev\\VMs\\Ubuntu-Lab\\Virtual Hard Disks\\Ubuntu-Lab.vhdx" },
+    ],
     endpoints: [],
     dhcp: false,
   },
@@ -340,6 +342,57 @@ function protectedDisks(excludeId: string): Set<string> {
 }
 
 export async function mock(cmd: string, args: Record<string, unknown>) {
+  if (cmd === "check_app_update") {
+    const injected = (
+      window as { __DEMO_UPDATE_INFO__?: Record<string, unknown> }
+    ).__DEMO_UPDATE_INFO__;
+    if (injected) return injected;
+    return {
+      currentVersion: "0.1.0",
+      latestVersion: "0.1.0",
+      hasUpdate: false,
+      noReleases: false,
+      installKind: "portable",
+      releaseName: "",
+      notes: "",
+      publishedAt: "",
+      releaseUrl: "https://github.com/seansongx/hyper-desk/releases",
+      assetName: "",
+      assetKind: "",
+      assetSize: 0,
+    };
+  }
+  if (cmd === "install_app_update") {
+    const emit = (detail: Record<string, unknown>) =>
+      window.dispatchEvent(
+        new CustomEvent("demo-app-update-progress", { detail }),
+      );
+    emit({
+      stage: "downloading",
+      downloaded: 1_200_000,
+      total: 2_400_000,
+      speed: 2_400_000,
+      percent: 50,
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    emit({
+      stage: "verifying",
+      downloaded: 2_400_000,
+      total: 2_400_000,
+      speed: 0,
+      percent: 100,
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    emit({
+      stage: "installing",
+      downloaded: 2_400_000,
+      total: 2_400_000,
+      speed: 0,
+      percent: 100,
+    });
+    return { started: true, restarting: true };
+  }
+  if (cmd === "open_release_page") return { opened: true };
   if (cmd === "list_vms") return machines.map(summary);
   if (cmd === "list_cached_images") {
     const cacheDir = String(args.imagesDir ?? "D:\\Dev\\VMs\\_images").replace(

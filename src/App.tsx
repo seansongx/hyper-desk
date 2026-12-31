@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+import { Download, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ImagesView } from "@/components/ImagesView";
 import { NavSidebar } from "@/components/NavSidebar";
@@ -9,6 +9,7 @@ import { CreateVmDialog } from "@/components/dialogs/CreateVmDialog";
 import { DeleteVmDialog } from "@/components/dialogs/DeleteVmDialog";
 import { OutboundIpDialog } from "@/components/dialogs/OutboundIpDialog";
 import { TurnOffDialog } from "@/components/dialogs/TurnOffDialog";
+import { UpdateDialog } from "@/components/dialogs/UpdateDialog";
 import { api, isDemoMode } from "@/lib/api";
 import { loadLocalIsos, saveLocalIsos } from "@/lib/localImages";
 import { isAccessDeniedError } from "@/lib/rules";
@@ -20,6 +21,8 @@ import {
 } from "@/lib/settings";
 import type {
   AppSettings,
+  AppUpdateInfo,
+  AppUpdateProgress,
   DeleteInfo,
   HostInfo,
   LocalIsoRecord,
@@ -53,6 +56,14 @@ export function App() {
   const [deleteInfo, setDeleteInfo] = useState<DeleteInfo>();
   const [turnOffTarget, setTurnOffTarget] = useState<VM>();
   const [outboundVm, setOutboundVm] = useState<VM>();
+
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo>();
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState("");
+  const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress>();
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [restartingForUpdate, setRestartingForUpdate] = useState(false);
+  const [installError, setInstallError] = useState("");
 
   const needsAccess = !machines.length && isAccessDeniedError(error);
   const effectiveVmPath = resolveVmBasePath(settings, hostInfo);
@@ -158,6 +169,69 @@ export function App() {
     void refresh();
   }, []);
 
+  async function checkUpdate(manual = false) {
+    setCheckingUpdate(true);
+    if (manual) setUpdateError("");
+    try {
+      const info = await api.checkAppUpdate();
+      setUpdateInfo(info);
+      setUpdateError("");
+    } catch (e) {
+      if (manual) {
+        setUpdateError(String(e));
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  useEffect(() => {
+    void checkUpdate(false);
+  }, []);
+
+  useEffect(() => {
+    let dispose: (() => void) | undefined;
+    void api
+      .onAppUpdateProgress((progress) => {
+        setUpdateProgress(progress);
+      })
+      .then((unlisten) => {
+        dispose = unlisten;
+      });
+    return () => {
+      dispose?.();
+    };
+  }, []);
+
+  async function handleInstallUpdate() {
+    setInstallError("");
+    setInstallingUpdate(true);
+    setUpdateProgress({
+      stage: "downloading",
+      downloaded: 0,
+      total: updateInfo?.assetSize ?? 0,
+      speed: 0,
+      percent: 0,
+    });
+    try {
+      const res = await api.installAppUpdate();
+      if (res.restarting) {
+        setRestartingForUpdate(true);
+      }
+    } catch (e) {
+      setInstallError(String(e));
+      setUpdateProgress(undefined);
+    } finally {
+      setInstallingUpdate(false);
+    }
+  }
+
+  function handleOpenReleasePage(url?: string) {
+    void api.openReleasePage(url).catch((e) => {
+      setInstallError(String(e));
+    });
+  }
+
   function openCreate(preset?: { isoPath?: string; basePath?: string }) {
     setError("");
     setCreatePreset(preset);
@@ -261,6 +335,18 @@ export function App() {
         </div>
         <div className="flex items-center gap-4">
           <small>{isDemoMode ? "模拟环境 · 不写入宿主机" : headerStatus}</small>
+          {updateInfo?.hasUpdate && (
+            <Button
+              className="update-header-btn"
+              onClick={() => {
+                setInstallError("");
+                setModal("update");
+              }}
+            >
+              <Download size={15} />
+              发现新版本 v{updateInfo.latestVersion}
+            </Button>
+          )}
           <Button
             variant="outline"
             disabled={refreshing}
@@ -345,6 +431,15 @@ export function App() {
               settings={settings}
               hostInfo={hostInfo}
               onSave={handleSaveSettings}
+              updateInfo={updateInfo}
+              checkingUpdate={checkingUpdate}
+              updateError={updateError}
+              onCheckUpdate={() => void checkUpdate(true)}
+              onOpenUpdateDialog={() => {
+                setInstallError("");
+                setModal("update");
+              }}
+              onOpenReleasePage={handleOpenReleasePage}
             />
           )}
         </main>
@@ -405,6 +500,20 @@ export function App() {
           setOutboundVm(undefined);
         }}
         onSyncProtection={syncVmProtection}
+      />
+      <UpdateDialog
+        open={modal === "update"}
+        info={updateInfo}
+        progress={updateProgress}
+        installing={installingUpdate}
+        restarting={restartingForUpdate}
+        error={installError}
+        onClose={() => {
+          setModal("");
+          setInstallError("");
+        }}
+        onInstall={() => void handleInstallUpdate()}
+        onOpenReleasePage={handleOpenReleasePage}
       />
     </>
   );
