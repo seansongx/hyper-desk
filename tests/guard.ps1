@@ -144,7 +144,7 @@ try {
         $newId=[guid]::NewGuid()
         $vmPath=Join-Path $Path $Name
         New-Item -ItemType Directory -Path $vmPath -Force | Out-Null
-        $obj=[pscustomobject]@{ Id=$newId; Name=$Name; State='Off'; Path=$vmPath; Generation=$Generation; MemoryStartup=$MemoryStartupBytes; ProcessorCount=1; DynamicMemoryEnabled=$false }
+        $obj=[pscustomobject]@{ Id=$newId; Name=$Name; State='Off'; Path=$vmPath; Generation=$Generation; MemoryStartup=$MemoryStartupBytes; ProcessorCount=1; DynamicMemoryEnabled=$false; ExposeVirtualizationExtensions=$false; TpmEnabled=$false; HasKeyProtector=$false }
         $script:vms[[string]$newId]=$obj
         $script:hdds[[string]$newId]=@([pscustomobject]@{ Path=$VHDPath })
         $script:nics[[string]$newId]=@([pscustomobject]@{ Id=[string]$newId+'-nic'; Name='Network Adapter'; SwitchId='sw'; SwitchName=$SwitchName; Connected=[bool]$SwitchName })
@@ -158,12 +158,32 @@ try {
         $script:nics.Remove($key) | Out-Null
         $script:snaps.Remove($key) | Out-Null
     }
-    function Set-VMProcessor($VM,[int]$Count) { $VM.ProcessorCount=$Count }
+    $script:kpCalls=0
+    function Get-VMSecurity($VM) { [pscustomobject]@{ TpmEnabled=[bool]$VM.TpmEnabled } }
+    function Get-VMKeyProtector($VM) { return [byte[]]@(0,0,0) }
+    function Set-VMKeyProtector($VM,[switch]$NewLocalKeyProtector) {
+        $script:kpCalls++
+        $VM.HasKeyProtector=$true
+    }
+    function Enable-VMTPM($VM) {
+        if (!$VM.HasKeyProtector) {
+            throw 'The selected security settings of a virtual machine cannot be changed without a valid key protector configured.'
+        }
+        $VM.TpmEnabled=$true
+    }
+    function Disable-VMTPM($VM) { $VM.TpmEnabled=$false }
+    function Get-VMProcessor($VM) { [pscustomobject]@{ ExposeVirtualizationExtensions=[bool]$VM.ExposeVirtualizationExtensions } }
+    function Set-VMProcessor($VM,[int]$Count=0,[bool]$ExposeVirtualizationExtensions=$false) {
+        if ($PSBoundParameters.ContainsKey('Count') -and $Count -gt 0) { $VM.ProcessorCount=$Count }
+        if ($PSBoundParameters.ContainsKey('ExposeVirtualizationExtensions')) { $VM.ExposeVirtualizationExtensions=$ExposeVirtualizationExtensions }
+    }
     function Set-VMMemory($VM,[bool]$DynamicMemoryEnabled,[int64]$MinimumBytes=0,[int64]$MaximumBytes=0) { $VM.DynamicMemoryEnabled=$DynamicMemoryEnabled }
     function Add-VMDvdDrive($VM,[string]$Path) { $script:dvds[[string]$VM.Id]=[pscustomobject]@{ Path=$Path } }
     function Get-VMDvdDrive($VM) { if ($script:dvds.ContainsKey([string]$VM.Id)) { $script:dvds[[string]$VM.Id] } }
     function Set-VMFirmware($VM,$FirstBootDevice) {}
     function Get-VMSnapshot($VM) { if ($script:snaps.ContainsKey([string]$VM.Id)) { $script:snaps[[string]$VM.Id] } }
+    $script:consoleCalls=@()
+    function Open-VmConsole([string]$vmName,[string]$vmId) { $script:consoleCalls += "$vmName|$vmId" }
     function Start-VM($VM) { $VM.State='Running' }
     function Stop-VM($VM,[switch]$TurnOff,[switch]$Force) { $VM.State='Off' }
 
@@ -178,8 +198,13 @@ try {
         sourceVhd=''; isoPath=$isoFile
     }) ''
     if ($vm1.name -ne 'BaseVM' -or $vm1.state -ne 'Off') { throw 'create blank failed' }
+    if (!$vm1.tpmEnabled) { throw 'gen2 vm should enable tpm by default' }
     $baseVhd=Join-Path (Join-Path (Join-Path $baseDir 'BaseVM') 'Virtual Hard Disks') 'BaseVM.vhdx'
     if (!(Test-Path -LiteralPath $baseVhd)) { throw 'blank vhd missing' }
+
+    # list_vhds discovers created VHDX
+    $vhdList=@(Run-Guard list_vhds ([guid]::Empty) @{} '')
+    if ($vhdList.Count -ne 1 -or $vhdList[0] -ne $baseVhd) { throw 'list_vhds failed' }
 
     # Reject duplicate VM name
     $dupFailed=$false
@@ -192,9 +217,15 @@ try {
     } catch { $dupFailed=$true }
     if (!$dupFailed) { throw 'accepted duplicate vm name' }
 
-    # Power controls
+    # Power controls (start opens console window, shutdown does not)
+    $script:consoleCalls=@()
     $started=Run-Guard power_vm $vm1.id ([pscustomobject]@{ action='start' }) ''
     if ($started.state -ne 'Running') { throw 'start failed' }
+    if ($script:consoleCalls.Count -ne 1 -or $script:consoleCalls[0] -ne "$($vm1.name)|$($vm1.id)") {
+        throw 'start did not open vm console'
+    }
+    $null=Run-Guard connect_vm $vm1.id @{} ''
+    if ($script:consoleCalls.Count -ne 2) { throw 'connect_vm did not open vm console' }
 
     # Reject copy/diff from running VM disk
     $runFailed=$false
@@ -209,6 +240,7 @@ try {
 
     $stopped=Run-Guard power_vm $vm1.id ([pscustomobject]@{ action='shutdown' }) ''
     if ($stopped.state -ne 'Off') { throw 'shutdown failed' }
+    if ($script:consoleCalls.Count -ne 2) { throw 'shutdown should not open vm console' }
 
     # Create copy and diff VMs
     $vmCopy=Run-Guard create_vm ([guid]::Empty) ([pscustomobject]@{
@@ -216,12 +248,41 @@ try {
         switchName='Default Switch'; basePath=$baseDir; diskMode='copy'; diskGb=40
         sourceVhd=$baseVhd; isoPath=''
     }) ''
+    # Create diff VM with nested virtualization enabled (should force dynamicMemory=false)
     $vmDiff=Run-Guard create_vm ([guid]::Empty) ([pscustomobject]@{
-        name='DiffVM'; generation=2; cpu=2; memoryGb=4; dynamicMemory=$false
+        name='DiffVM'; generation=2; cpu=2; memoryGb=4; dynamicMemory=$true; nestedVirtualization=$true
         switchName='Default Switch'; basePath=$baseDir; diskMode='diff'; diskGb=40
         sourceVhd=$baseVhd; isoPath=''
     }) ''
     if ($vmCopy.name -ne 'CopyVM' -or $vmDiff.name -ne 'DiffVM') { throw 'copy/diff failed' }
+    if (!$vmDiff.nestedVirtualization -or $vmDiff.dynamicMemory) { throw 'nestedVirtualization did not disable dynamicMemory' }
+
+    # Toggle nested virtualization on Off VM
+    $nestedOn=Run-Guard set_nested_virt $vm1.id ([pscustomobject]@{ enabled=$true }) ''
+    if (!$nestedOn.nestedVirtualization) { throw 'set_nested_virt enable failed' }
+    $nestedOff=Run-Guard set_nested_virt $vm1.id ([pscustomobject]@{ enabled=$false }) ''
+    if ($nestedOff.nestedVirtualization) { throw 'set_nested_virt disable failed' }
+
+    # Toggle TPM 2.0 on Off Gen 2 VM (preserves existing valid key protector)
+    $kpBefore=$script:kpCalls
+    $tpmOff=Run-Guard set_tpm $vm1.id ([pscustomobject]@{ enabled=$false }) ''
+    if ($tpmOff.tpmEnabled) { throw 'set_tpm disable failed' }
+    $tpmOn=Run-Guard set_tpm $vm1.id ([pscustomobject]@{ enabled=$true }) ''
+    if (!$tpmOn.tpmEnabled) { throw 'set_tpm enable failed' }
+    if ($script:kpCalls -ne $kpBefore) { throw 'existing key protector should be preserved' }
+
+    # Enabling TPM 2.0 on a Gen 2 VM without a valid key protector creates one automatically
+    $vmNoKp=Run-Guard create_vm ([guid]::Empty) ([pscustomobject]@{
+        name='NoKpVM'; generation=2; cpu=2; memoryGb=4; dynamicMemory=$false; tpmEnabled=$false
+        switchName='Default Switch'; basePath=$baseDir; diskMode='blank'; diskGb=40
+        sourceVhd=''; isoPath=''
+    }) ''
+    $kpBeforeNoKp=$script:kpCalls
+    $tpmNoKp=Run-Guard set_tpm $vmNoKp.id ([pscustomobject]@{ enabled=$true }) ''
+    if (!$tpmNoKp.tpmEnabled -or $script:kpCalls -ne ($kpBeforeNoKp + 1)) {
+        throw 'set_tpm did not create key protector when missing'
+    }
+    $null=Run-Guard delete_vm $vmNoKp.id ([pscustomobject]@{ confirmName='NoKpVM'; force=$false; deleteFiles=$true }) ''
 
     # inspect_delete marks parent VHDX as shared
     $delBase=Run-Guard inspect_delete $vm1.id @{} ''
@@ -234,8 +295,18 @@ try {
     } catch { $badName=$true }
     if (!$badName) { throw 'accepted wrong confirmName' }
 
-    # Reject delete of running VM without force
+    # Reject delete and nested virt change on running VM
     $null=Run-Guard power_vm $vmCopy.id ([pscustomobject]@{ action='start' }) ''
+    $nestedRunFailed=$false
+    try {
+        $null=Run-Guard set_nested_virt $vmCopy.id ([pscustomobject]@{ enabled=$true }) ''
+    } catch { $nestedRunFailed=$true }
+    if (!$nestedRunFailed) { throw 'changed nested virt on running vm' }
+    $tpmRunFailed=$false
+    try {
+        $null=Run-Guard set_tpm $vmCopy.id ([pscustomobject]@{ enabled=$false }) ''
+    } catch { $tpmRunFailed=$true }
+    if (!$tpmRunFailed) { throw 'changed tpm on running vm' }
     $noForce=$false
     try {
         $null=Run-Guard delete_vm $vmCopy.id ([pscustomobject]@{ confirmName='CopyVM'; force=$false; deleteFiles=$false }) ''

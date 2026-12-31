@@ -1,52 +1,72 @@
 import { test, expect } from "@playwright/test";
 
-test("manage multiple proxy IPs, clear rules to open, and verify VM", async ({
+test("manage outbound IPs in compact modal with inline confirmation", async ({
   page,
 }) => {
   await page.goto("/");
   await expect(page.getByText("模拟环境 · 不写入宿主机")).toBeVisible();
-  await expect(page.getByText("已保护")).toBeVisible();
-  await page.screenshot({ path: "test-results/overview.png" });
+  await expect(page.getByRole("heading", { name: "虚拟机" })).toBeVisible();
 
-  // Add an all-port proxy IP and a specific-port proxy IP, remove the old one
-  await page.getByPlaceholder("输入 IPv4 地址").fill("1.2.3.4");
-  await page.getByRole("button", { name: "添加" }).click();
-  await page.getByPlaceholder("输入 IPv4 地址").fill("5.6.7.8");
-  await page.getByPlaceholder("全端口").fill("8388");
-  await page.getByRole("button", { name: "添加" }).click();
-  await page.getByRole("button", { name: "移除 91.193.233.136:8388" }).click();
+  const seoulRow = page.locator("tr", { hasText: "Claude-Seoul" });
+  await expect(seoulRow).toContainText("4 vCPU · 16 GB");
+  await expect(seoulRow).toContainText("限 1 个 IP");
 
-  await page.getByRole("button", { name: "预览变更" }).click();
-  await expect(page.getByRole("dialog")).toContainText("91.193.233.136:8388");
-  await expect(page.getByRole("dialog")).toContainText("1.2.3.4");
-  await expect(page.getByRole("dialog")).toContainText("5.6.7.8:8388");
-  await page.getByRole("button", { name: "应用", exact: true }).click();
-  await expect(page.getByText("已回读确认")).toBeVisible();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(page.getByText("1.2.3.4", { exact: true })).toBeVisible();
-  await expect(page.getByText("5.6.7.8:8388", { exact: true })).toBeVisible();
+  // Open compact outbound IP settings modal for Claude-Seoul
+  await seoulRow.getByRole("button", { name: "更多" }).click();
+  await page.getByRole("menuitem", { name: "出站 IP" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: /Claude-Seoul · 出站 IP 设置/,
+  });
+  await expect(dialog).toBeVisible();
+  await page.screenshot({ path: "test-results/outbound-dialog.png" });
 
-  await page.getByText("验证出口", { exact: true }).click();
-  await page.getByPlaceholder("输入命令返回的 IP").fill("1.1.1.1");
-  await page.getByText("记录结果").click();
-  await expect(page.getByText("手动 · 1.1.1.1")).toBeVisible();
+  // Add an all-port IP and a specific-port IP, remove the old one
+  await dialog.getByPlaceholder("输入 IPv4 地址").fill("1.2.3.4");
+  await dialog.getByRole("button", { name: "添加" }).click();
+  await dialog.getByPlaceholder("输入 IPv4 地址").fill("5.6.7.8");
+  await dialog.getByPlaceholder("全端口").fill("8388");
+  await dialog.getByRole("button", { name: "添加" }).click();
+  await dialog
+    .getByRole("button", { name: "移除 91.193.233.136:8388" })
+    .click();
 
-  // Clear all rules to open
-  await page.getByRole("button", { name: "完全开放" }).click();
-  await expect(page.getByRole("dialog")).toContainText("全部扩展 ACL");
-  await page.getByRole("button", { name: "确认完全开放" }).click();
-  await expect(page.getByText("已清除并回读确认")).toBeVisible();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(page.getByText("未保护", { exact: true })).toBeVisible();
+  // Submit shows inline confirmation inside the same dialog (no nested modal)
+  await dialog.getByRole("button", { name: "保存并应用" }).click();
+  const confirmBox = dialog.getByRole("region", { name: "确认变更" });
+  await expect(confirmBox).toContainText("91.193.233.136:8388");
+  await expect(confirmBox).toContainText("1.2.3.4");
+  await expect(confirmBox).toContainText("5.6.7.8:8388");
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await confirmBox.getByRole("button", { name: "确认应用" }).click();
 
-  // Switch VM and preview enabling with an all-port IP
-  await page.getByRole("button", { name: /REA/ }).click();
-  await expect(page.getByText("未保护")).toBeVisible();
-  await expect(page.getByText("未实测")).toBeVisible();
-  await page.getByPlaceholder("输入 IPv4 地址").fill("1.2.3.4");
-  await page.getByRole("button", { name: "添加" }).click();
-  await page.getByRole("button", { name: "预览启用" }).click();
-  await expect(page.getByRole("dialog")).toContainText("DHCP");
-  await page.getByText("取消").click();
-  await expect(page.getByText("未保护")).toBeVisible();
+  await expect(dialog.getByText("已回读确认")).toBeVisible();
+  await expect(dialog.getByText("1.2.3.4", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("5.6.7.8:8388", { exact: true })).toBeVisible();
+
+  // Clear all rules to open via inline confirmation
+  await dialog.getByRole("button", { name: "完全开放" }).click();
+  const clearBox = dialog.getByRole("region", { name: "确认完全开放" });
+  await expect(clearBox).toContainText("全部扩展 ACL");
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await clearBox.getByRole("button", { name: "确认完全开放" }).click();
+  await expect(dialog.getByText("已清除并回读确认")).toBeVisible();
+  await expect(dialog.getByText("未限制", { exact: true })).toBeVisible();
+
+  await dialog.getByRole("button", { name: "关闭" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(seoulRow).not.toContainText("限 ");
+
+  // Open REA outbound IP modal and preview enable via inline confirmation
+  const reaRow = page.locator("tr", { hasText: "REA" });
+  await reaRow.getByRole("button", { name: "更多" }).click();
+  await page.getByRole("menuitem", { name: "出站 IP" }).click();
+  const reaDialog = page.getByRole("dialog", { name: /REA · 出站 IP 设置/ });
+  await expect(reaDialog.getByText("未限制", { exact: true })).toBeVisible();
+  await reaDialog.getByPlaceholder("输入 IPv4 地址").fill("1.2.3.4");
+  await reaDialog.getByRole("button", { name: "添加" }).click();
+  await reaDialog.getByRole("button", { name: "启用限制" }).click();
+  const enableBox = reaDialog.getByRole("region", { name: "确认变更" });
+  await expect(enableBox).toContainText("DHCP");
+  await enableBox.getByRole("button", { name: "取消" }).click();
+  await expect(reaDialog.getByText("未限制", { exact: true })).toBeVisible();
 });

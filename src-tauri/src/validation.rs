@@ -136,10 +136,24 @@ pub fn validate_create_vm_spec(spec: &Value) -> Result<Value, String> {
     if !(1..=256).contains(&memory_gb) {
         return Err("内存大小必须在 1-256 GB 之间".into());
     }
-    let dynamic_memory = obj
-        .get("dynamicMemory")
+    let nested_virtualization = obj
+        .get("nestedVirtualization")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let dynamic_memory = if nested_virtualization {
+        false
+    } else {
+        obj.get("dynamicMemory")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let tpm_enabled = if generation == 2 {
+        obj.get("tpmEnabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    } else {
+        false
+    };
     let switch_name = obj
         .get("switchName")
         .and_then(Value::as_str)
@@ -186,6 +200,8 @@ pub fn validate_create_vm_spec(spec: &Value) -> Result<Value, String> {
         "cpu": cpu,
         "memoryGb": memory_gb,
         "dynamicMemory": dynamic_memory,
+        "nestedVirtualization": nested_virtualization,
+        "tpmEnabled": tpm_enabled,
         "switchName": switch_name,
         "basePath": base_path,
         "diskMode": disk_mode,
@@ -280,5 +296,38 @@ mod tests {
         assert!(validate_power_action("shutdown").is_ok());
         assert!(validate_power_action("turnoff").is_ok());
         assert!(validate_power_action("reboot").is_err());
+        let nested = validate_create_vm_spec(&json!({
+            "name": "Nested-VM",
+            "generation": 2,
+            "cpu": 4,
+            "memoryGb": 8,
+            "dynamicMemory": true,
+            "nestedVirtualization": true,
+            "switchName": "Default Switch",
+            "basePath": r"D:\Dev\VMs",
+            "diskMode": "blank",
+            "diskGb": 60,
+            "sourceVhd": "",
+            "isoPath": ""
+        }))
+        .unwrap();
+        assert_eq!(nested["nestedVirtualization"], true);
+        assert_eq!(nested["dynamicMemory"], false);
+        assert_eq!(nested["tpmEnabled"], true);
+        let gen1 = validate_create_vm_spec(&json!({
+            "name": "Gen1-VM",
+            "generation": 1,
+            "cpu": 2,
+            "memoryGb": 4,
+            "tpmEnabled": true,
+            "switchName": "Default Switch",
+            "basePath": r"D:\Dev\VMs",
+            "diskMode": "blank",
+            "diskGb": 40,
+            "sourceVhd": "",
+            "isoPath": ""
+        }))
+        .unwrap();
+        assert_eq!(gen1["tpmEnabled"], false);
     }
 }

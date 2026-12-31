@@ -22,7 +22,7 @@ try {
     while ($null -ne ($line=$reader.ReadLine())) {
         try {
             $r=ConvertFrom-Json -InputObject $line
-            if ($r.op -notin @('list','read','preview','apply','preview_clear','clear','host_info','create_vm','inspect_delete','delete_vm','power_vm')) { throw 'Invalid operation' }
+            if ($r.op -notin @('list','read','preview','apply','preview_clear','clear','host_info','list_vhds','create_vm','inspect_delete','delete_vm','power_vm','connect_vm','set_nested_virt','set_tpm')) { throw 'Invalid operation' }
             $payload=$null
             if ($r.op -in @('preview','apply')) {
                 $payload=@()
@@ -32,7 +32,7 @@ try {
                     if ($address.AddressFamily -ne 'InterNetwork') { throw 'Invalid IPv4' }
                     $payload += @{ip=$address.ToString(); port=[uint16]$item.port}
                 }
-            } elseif ($r.op -in @('create_vm','delete_vm','power_vm')) {
+            } elseif ($r.op -in @('create_vm','delete_vm','power_vm','set_nested_virt','set_tpm')) {
                 $payload=$r.payload
             }
             $value=Run-Guard ([string]$r.op) ([guid]$r.id) $payload ([string]$r.hash)

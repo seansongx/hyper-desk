@@ -20,9 +20,51 @@ function Invoke-WithLock([string]$lockName, [string]$busyMessage, [scriptblock]$
     }
 }
 
+function Format-VmSummary($vm) {
+    $switches=@(Get-VMNetworkAdapter -VM $vm | ForEach-Object { [string]$_.SwitchName })
+    $item=[ordered]@{id=[string]$vm.Id; name=[string]$vm.Name; state=[string]$vm.State; switches=$switches}
+    if ($null -ne $vm.PSObject.Properties['ProcessorCount'] -and $null -ne $vm.ProcessorCount) {
+        $item.cpu=[int]$vm.ProcessorCount
+    }
+    if ($null -ne $vm.PSObject.Properties['MemoryStartup'] -and $null -ne $vm.MemoryStartup) {
+        $item.memoryGb=[math]::Round([double]$vm.MemoryStartup / 1GB, 1)
+    }
+    if ($null -ne $vm.PSObject.Properties['Generation'] -and $null -ne $vm.Generation) {
+        $item.generation=[int]$vm.Generation
+    }
+    if ($null -ne $vm.PSObject.Properties['DynamicMemoryEnabled'] -and $null -ne $vm.DynamicMemoryEnabled) {
+        $item.dynamicMemory=[bool]$vm.DynamicMemoryEnabled
+    }
+    if ($null -ne (Get-Command Get-VMProcessor -ErrorAction SilentlyContinue)) {
+        try {
+            $proc=Get-VMProcessor -VM $vm
+            if ($null -ne $proc -and $null -ne $proc.PSObject.Properties['ExposeVirtualizationExtensions']) {
+                $item.nestedVirtualization=[bool]$proc.ExposeVirtualizationExtensions
+            }
+        } catch {}
+    }
+    if ($null -ne (Get-Command Get-VMSecurity -ErrorAction SilentlyContinue)) {
+        try {
+            $sec=Get-VMSecurity -VM $vm
+            if ($null -ne $sec -and $null -ne $sec.PSObject.Properties['TpmEnabled']) {
+                $item.tpmEnabled=[bool]$sec.TpmEnabled
+            }
+        } catch {}
+    }
+    return $item
+}
+
 function Machines {
+    $hasInspect=$null -ne (Get-Command Inspect -ErrorAction SilentlyContinue)
     foreach ($vm in (Get-VM | Sort-Object Name)) {
-        $switches=@(Get-VMNetworkAdapter -VM $vm | ForEach-Object { [string]$_.SwitchName })
-        @{id=[string]$vm.Id; name=$vm.Name; state=[string]$vm.State; switches=$switches}
+        $item=Format-VmSummary $vm
+        if ($hasInspect) {
+            try {
+                $inspected=Inspect $vm.Id
+                $item.status=[string]$inspected.view.status
+                $item.endpoints=@($inspected.view.endpoints)
+            } catch {}
+        }
+        $item
     }
 }

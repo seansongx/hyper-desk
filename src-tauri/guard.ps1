@@ -2,10 +2,14 @@
     switch ($op) {
         'list' { return ,@(Machines) }
         'host_info' { return (Host-Info) }
+        'list_vhds' { return ,@(List-Vhds) }
         'create_vm' { return (Create-VM $payload) }
         'inspect_delete' { return (Inspect-Delete $id) }
         'delete_vm' { return (Delete-VM $id $payload) }
         'power_vm' { return (Power-VM $id $payload) }
+        'connect_vm' { return (Connect-VM $id) }
+        'set_nested_virt' { return (Set-NestedVirt $id $payload) }
+        'set_tpm' { return (Set-Tpm $id $payload) }
         'read' { return (Inspect $id).view }
         'preview' {
             $s=Inspect $id

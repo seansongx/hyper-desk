@@ -56,8 +56,6 @@ function Host-Info {
     })
     $suggested=@()
     $seenDirs=@{}
-    $vhds=@()
-    $seenVhds=@{}
     foreach ($vm in @(Get-VM | Sort-Object Name)) {
         if (![string]::IsNullOrWhiteSpace([string]$vm.Path)) {
             $parent=Split-Path -Parent ([string]$vm.Path)
@@ -67,17 +65,6 @@ function Host-Info {
                 if (!$seenDirs.ContainsKey($key)) {
                     $seenDirs[$key]=$true
                     $suggested+=$norm
-                }
-            }
-        }
-        foreach ($hdd in @(Get-VMHardDiskDrive -VM $vm)) {
-            $p=[string]$hdd.Path
-            if (![string]::IsNullOrWhiteSpace($p) -and $p -match '\.vhdx$') {
-                $norm=Get-NormalizedPath $p
-                $key=$norm.ToLowerInvariant()
-                if (!$seenVhds.ContainsKey($key)) {
-                    $seenVhds[$key]=$true
-                    $vhds+=$norm
                 }
             }
         }
@@ -97,8 +84,27 @@ function Host-Info {
         defaultPath=$defaultPath
         suggestedPaths=@($suggested)
         maxCpu=[int][Math]::Max(1,[Environment]::ProcessorCount)
-        existingVhds=@($vhds | Sort-Object)
+        existingVhds=@()
     }
+}
+
+function List-Vhds {
+    $vhds=@()
+    $seenVhds=@{}
+    foreach ($vm in @(Get-VM | Sort-Object Name)) {
+        foreach ($hdd in @(Get-VMHardDiskDrive -VM $vm)) {
+            $p=[string]$hdd.Path
+            if (![string]::IsNullOrWhiteSpace($p) -and $p -match '\.vhdx$') {
+                $norm=Get-NormalizedPath $p
+                $key=$norm.ToLowerInvariant()
+                if (!$seenVhds.ContainsKey($key)) {
+                    $seenVhds[$key]=$true
+                    $vhds+=$norm
+                }
+            }
+        }
+    }
+    return @($vhds | Sort-Object)
 }
 
 function Create-VM($spec) {
@@ -122,7 +128,9 @@ function Create-VM($spec) {
     $sourceVhd=([string]$spec.sourceVhd).Trim()
     $isoPath=([string]$spec.isoPath).Trim()
     $diskGb=[int]$spec.diskGb
-    $dynamicMemory=[bool]$spec.dynamicMemory
+    $nestedVirtualization=if ($null -ne $spec.PSObject.Properties['nestedVirtualization']) { [bool]$spec.nestedVirtualization } else { $false }
+    $dynamicMemory=if ($nestedVirtualization) { $false } else { [bool]$spec.dynamicMemory }
+    $tpmEnabled=if ($generation -ne 2) { $false } elseif ($null -ne $spec.PSObject.Properties['tpmEnabled']) { [bool]$spec.tpmEnabled } else { $true }
 
     Invoke-WithLock 'Global\VMProxyGuard-Create' '另一台虚拟机正在创建中' {
         foreach ($existing in @(Get-VM)) {
@@ -175,11 +183,15 @@ function Create-VM($spec) {
             if ($switchName) { $params.SwitchName=$switchName }
             $createdVm=New-VM @params
 
-            Set-VMProcessor -VM $createdVm -Count $cpu
+            Set-VMProcessor -VM $createdVm -Count $cpu -ExposeVirtualizationExtensions $nestedVirtualization
             if ($dynamicMemory) {
                 Set-VMMemory -VM $createdVm -DynamicMemoryEnabled $true -MinimumBytes ([int64][Math]::Min($memoryGb,2) * 1GB) -MaximumBytes ([int64]$memoryGb * 1GB)
             } else {
                 Set-VMMemory -VM $createdVm -DynamicMemoryEnabled $false
+            }
+            if ($generation -eq 2 -and $tpmEnabled) {
+                Set-VMKeyProtector -VM $createdVm -NewLocalKeyProtector | Out-Null
+                Enable-VMTPM -VM $createdVm | Out-Null
             }
             if ($diskMode -eq 'blank' -and $isoPath) {
                 Add-VMDvdDrive -VM $createdVm -Path $isoPath | Out-Null
@@ -188,8 +200,7 @@ function Create-VM($spec) {
                     if ($null -ne $dvd) { Set-VMFirmware -VM $createdVm -FirstBootDevice $dvd }
                 }
             }
-            $switches=@(Get-VMNetworkAdapter -VM $createdVm | ForEach-Object { [string]$_.SwitchName })
-            return [ordered]@{ id=[string]$createdVm.Id; name=[string]$createdVm.Name; state=[string]$createdVm.State; switches=$switches }
+            return (Format-VmSummary $createdVm)
         } catch {
             $why=$_.Exception.Message
             if ($null -ne $createdVm) {
@@ -309,6 +320,21 @@ function Delete-VM($id,$spec) {
     }
 }
 
+function Open-VmConsole([string]$vmName, [string]$vmId) {
+    $exe=Join-Path $env:SystemRoot 'System32\vmconnect.exe'
+    if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {
+        throw '未找到 Hyper-V 虚拟机连接工具（vmconnect.exe）'
+    }
+    $safeName=$vmName.Replace('"', '\"')
+    Start-Process -FilePath $exe -ArgumentList ('localhost "' + $safeName + '" -G ' + $vmId) | Out-Null
+}
+
+function Connect-VM($id) {
+    $vm=Get-VM -Id ([guid]$id)
+    Open-VmConsole ([string]$vm.Name) ([string]$vm.Id)
+    return (Format-VmSummary $vm)
+}
+
 function Power-VM($id,$spec) {
     Invoke-WithLock "Global\VMProxyGuard-$id" '此虚拟机正在执行其他操作' {
         $vm=Get-VM -Id ([guid]$id)
@@ -316,6 +342,7 @@ function Power-VM($id,$spec) {
         switch ($action) {
             'start' {
                 if ([string]$vm.State -ne 'Running') { Start-VM -VM $vm | Out-Null }
+                try { Open-VmConsole ([string]$vm.Name) ([string]$vm.Id) } catch {}
             }
             'shutdown' {
                 if ([string]$vm.State -eq 'Running') { Stop-VM -VM $vm -Force | Out-Null }
@@ -326,7 +353,47 @@ function Power-VM($id,$spec) {
             default { throw '无效电源操作' }
         }
         $vm=Get-VM -Id ([guid]$id)
-        $switches=@(Get-VMNetworkAdapter -VM $vm | ForEach-Object { [string]$_.SwitchName })
-        return [ordered]@{ id=[string]$vm.Id; name=[string]$vm.Name; state=[string]$vm.State; switches=$switches }
+        return (Format-VmSummary $vm)
+    }
+}
+
+function Set-NestedVirt($id,$spec) {
+    Invoke-WithLock "Global\VMProxyGuard-$id" '此虚拟机正在执行其他操作' {
+        $vm=Get-VM -Id ([guid]$id)
+        if ([string]$vm.State -ne 'Off') {
+            throw '修改嵌套虚拟化前请先关闭虚拟机'
+        }
+        $enabled=[bool]$spec.enabled
+        Set-VMProcessor -VM $vm -ExposeVirtualizationExtensions $enabled
+        if ($enabled -and [bool]$vm.DynamicMemoryEnabled) {
+            Set-VMMemory -VM $vm -DynamicMemoryEnabled $false
+        }
+        $vm=Get-VM -Id ([guid]$id)
+        return (Format-VmSummary $vm)
+    }
+}
+
+function Set-Tpm($id,$spec) {
+    Invoke-WithLock "Global\VMProxyGuard-$id" '此虚拟机正在执行其他操作' {
+        $vm=Get-VM -Id ([guid]$id)
+        if ([int]$vm.Generation -ne 2) {
+            throw '只有第 2 代虚拟机支持 TPM 2.0'
+        }
+        if ([string]$vm.State -ne 'Off') {
+            throw '修改 TPM 2.0 前请先关闭虚拟机'
+        }
+        $enabled=[bool]$spec.enabled
+        if ($enabled) {
+            try {
+                Enable-VMTPM -VM $vm | Out-Null
+            } catch {
+                Set-VMKeyProtector -VM $vm -NewLocalKeyProtector | Out-Null
+                Enable-VMTPM -VM $vm | Out-Null
+            }
+        } else {
+            Disable-VMTPM -VM $vm | Out-Null
+        }
+        $vm=Get-VM -Id ([guid]$id)
+        return (Format-VmSummary $vm)
     }
 }

@@ -4,10 +4,12 @@ mod acl;
 mod bridge;
 #[cfg(dev)]
 mod dev_session;
+mod images;
 mod validation;
 
 use acl::{probe_all, PlanAction, PlanStore};
 use bridge::{call, worker, Reply};
+use images::DownloadManager;
 use serde_json::{json, Value};
 use tauri::State;
 use uuid::Uuid;
@@ -24,6 +26,11 @@ async fn list_vms() -> Reply {
 #[tauri::command]
 async fn host_info() -> Reply {
     worker(|| call("host_info", Uuid::nil(), json!({}), "")).await
+}
+
+#[tauri::command]
+async fn list_vhds() -> Reply {
+    worker(|| call("list_vhds", Uuid::nil(), json!({}), "")).await
 }
 
 #[tauri::command]
@@ -65,6 +72,29 @@ async fn power_vm(id: String, action: String) -> Reply {
         let id = parse_machine_id(&id)?;
         let action = validate_power_action(&action)?;
         call("power_vm", id, json!({ "action": action }), "")
+    })
+    .await
+}
+
+#[tauri::command]
+async fn connect_vm(id: String) -> Reply {
+    worker(move || call("connect_vm", parse_machine_id(&id)?, json!({}), "")).await
+}
+
+#[tauri::command]
+async fn set_nested_virt(id: String, enabled: bool) -> Reply {
+    worker(move || {
+        let id = parse_machine_id(&id)?;
+        call("set_nested_virt", id, json!({ "enabled": enabled }), "")
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_tpm(id: String, enabled: bool) -> Reply {
+    worker(move || {
+        let id = parse_machine_id(&id)?;
+        call("set_tpm", id, json!({ "enabled": enabled }), "")
     })
     .await
 }
@@ -137,16 +167,80 @@ async fn check_tcp(id: String) -> Reply {
     .await
 }
 
+#[tauri::command]
+async fn list_cached_images(images_dir: String) -> Reply {
+    worker(move || images::list_cached_images(&images_dir)).await
+}
+
+#[tauri::command]
+async fn start_image_download(
+    app: tauri::AppHandle,
+    downloads: State<'_, DownloadManager>,
+    region: String,
+    images_dir: String,
+    url: String,
+    source: Option<String>,
+) -> Reply {
+    let dl = downloads.inner().clone();
+    let mirror_source = source.unwrap_or_else(|| "mirror".into());
+    worker(move || images::download_image(app, &dl, &region, &images_dir, &url, &mirror_source))
+        .await
+}
+
+#[tauri::command]
+async fn pick_local_iso(multiple: bool) -> Reply {
+    worker(move || images::pick_local_iso(multiple)).await
+}
+
+#[tauri::command]
+async fn inspect_local_isos(paths: Vec<String>) -> Reply {
+    worker(move || images::inspect_local_isos(paths)).await
+}
+
+#[tauri::command]
+async fn cancel_image_download(downloads: State<'_, DownloadManager>) -> Reply {
+    let dl = downloads.inner().clone();
+    worker(move || images::cancel_download(&dl)).await
+}
+
+#[tauri::command]
+async fn open_download_page(app: tauri::AppHandle, region: String, images_dir: String) -> Reply {
+    images::open_download_window(&app, &region, &images_dir)
+}
+
+#[tauri::command]
+async fn delete_cached_image(images_dir: String, file_name: String) -> Reply {
+    worker(move || images::delete_cached_image(&images_dir, &file_name)).await
+}
+
+#[tauri::command]
+async fn open_images_dir(images_dir: String) -> Reply {
+    worker(move || images::open_images_dir(&images_dir)).await
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(PlanStore::default())
+        .manage(DownloadManager::default())
         .invoke_handler(tauri::generate_handler![
             list_vms,
             host_info,
+            list_vhds,
             create_vm,
             inspect_delete_vm,
             delete_vm,
             power_vm,
+            connect_vm,
+            set_nested_virt,
+            set_tpm,
+            list_cached_images,
+            start_image_download,
+            cancel_image_download,
+            open_download_page,
+            delete_cached_image,
+            open_images_dir,
+            pick_local_iso,
+            inspect_local_isos,
             read_rules,
             preview,
             apply,

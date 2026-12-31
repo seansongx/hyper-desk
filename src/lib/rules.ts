@@ -1,10 +1,10 @@
 import type { Adapter, Probes, VM, View } from "./types";
 
 export const STATUS_LABELS: Record<View["status"], string> = {
-  protected: "已保护",
+  protected: "已限制出站",
   check: "需检查",
-  open: "未保护",
-  blocked: "需检查",
+  open: "未限制",
+  blocked: "已阻断",
 };
 
 export const EXIT_CHECK_COMMAND =
@@ -72,6 +72,18 @@ export const formatVmState = (rawState: string) =>
   ({ Running: "运行中", Off: "已关机", Saved: "已保存", Paused: "已暂停" })[
     rawState
   ] || rawState;
+
+export function formatVmSpec(
+  vm: Pick<VM, "cpu" | "memoryGb" | "dynamicMemory">,
+) {
+  const parts: string[] = [];
+  if (typeof vm.cpu === "number" && vm.cpu > 0) parts.push(`${vm.cpu} vCPU`);
+  if (typeof vm.memoryGb === "number" && vm.memoryGb > 0) {
+    parts.push(`${vm.memoryGb} GB`);
+  }
+  if (!parts.length) return "—";
+  return vm.dynamicMemory ? `${parts.join(" · ")} · 动态` : parts.join(" · ");
+}
 
 export const isAccessDeniedError = (error: string) =>
   /required permission|access is denied|所需的权限|拒绝访问/i.test(error);

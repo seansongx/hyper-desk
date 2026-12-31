@@ -76,68 +76,70 @@ export function DeleteVmDialog({
             {info?.path ? ` · ${info.path}` : ""}
           </DialogDescription>
         </DialogHeader>
-        {error && (
-          <div className="dialog-error" role="alert">
-            <ShieldAlert size={16} />
-            <span>{error}</span>
-          </div>
-        )}
-        {info && (
-          <div className="vm-form">
-            {info.snapshotsCount > 0 && (
-              <p>
-                该虚拟机包含 {info.snapshotsCount}{" "}
-                个检查点，删除注册后将一并移除。
-              </p>
-            )}
-            {info.disks.length > 0 && (
-              <div className="disk-list">
-                {info.disks.map((d) => (
-                  <div className="disk-item" key={d.path}>
-                    <HardDrive size={14} />
-                    <span title={d.path}>{d.path}</span>
-                    {d.shared && (
-                      <Badge variant="secondary">共享盘 · 将保留</Badge>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-            {info.state !== "Off" && (
+        <div className="dialog-scroll">
+          {error && (
+            <div className="dialog-error" role="alert">
+              <ShieldAlert size={16} />
+              <span>{error}</span>
+            </div>
+          )}
+          {info && (
+            <div className="vm-form">
+              {info.snapshotsCount > 0 && (
+                <p>
+                  该虚拟机包含 {info.snapshotsCount}{" "}
+                  个检查点，删除注册后将一并移除。
+                </p>
+              )}
+              {info.disks.length > 0 && (
+                <div className="disk-list">
+                  {info.disks.map((d) => (
+                    <div className="disk-item" key={d.path}>
+                      <HardDrive size={14} />
+                      <span title={d.path}>{d.path}</span>
+                      {d.shared && (
+                        <Badge variant="secondary">共享盘 · 将保留</Badge>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {info.state !== "Off" && (
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={force}
+                    onChange={(e) => setForce(e.target.checked)}
+                    disabled={submitting}
+                  />
+                  <span>先强制关闭运行中的虚拟机</span>
+                </label>
+              )}
               <label className="check-row">
                 <input
                   type="checkbox"
-                  checked={force}
-                  onChange={(e) => setForce(e.target.checked)}
+                  checked={deleteFiles}
+                  onChange={(e) => setDeleteFiles(e.target.checked)}
                   disabled={submitting}
                 />
-                <span>先强制关闭运行中的虚拟机</span>
+                <span>同时删除关联的虚拟硬盘和虚拟机目录</span>
               </label>
-            )}
-            <label className="check-row">
-              <input
-                type="checkbox"
-                checked={deleteFiles}
-                onChange={(e) => setDeleteFiles(e.target.checked)}
-                disabled={submitting}
-              />
-              <span>同时删除关联的虚拟硬盘和虚拟机目录</span>
-            </label>
-            <small>
-              默认仅删除 Hyper-V
-              注册并保留磁盘文件；若勾选同时删除，被其他虚拟机引用或作为父盘的共享磁盘仍会被保留。
-            </small>
-            <label>
-              输入虚拟机名称 <strong>{info.name}</strong> 确认删除
-              <Input
-                value={confirmName}
-                onChange={(e) => setConfirmName(e.target.value)}
-                placeholder={info.name}
-                disabled={submitting}
-              />
-            </label>
-          </div>
-        )}
+              <small>
+                默认仅删除 Hyper-V
+                注册并保留磁盘文件；若勾选同时删除，被其他虚拟机引用或作为父盘的共享磁盘仍会被保留。
+              </small>
+              <label>
+                输入虚拟机名称 <strong>{info.name}</strong> 确认删除
+                <Input
+                  value={confirmName}
+                  onChange={(e) => setConfirmName(e.target.value)}
+                  placeholder={info.name}
+                  disabled={submitting}
+                />
+              </label>
+            </div>
+          )}
+        </div>
         <DialogFooter>
           <Button variant="outline" disabled={submitting} onClick={onClose}>
             取消

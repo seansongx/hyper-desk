@@ -6,7 +6,8 @@
     "test": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/guard.ps1",
     "dev": "vite",
     "build": "tsc && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev"
   },
   "keywords": [],
   "author": "",

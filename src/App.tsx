@@ -1,109 +1,156 @@
 import { useEffect, useState } from "react";
-import {
-  LockKeyhole,
-  Monitor,
-  RefreshCw,
-  ShieldAlert,
-  ShieldCheck,
-} from "lucide-react";
+import { RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { AclTable } from "@/components/AclTable";
-import { ProxyPanel } from "@/components/ProxyPanel";
-import { ResultPanel } from "@/components/ResultPanel";
-import { Sidebar } from "@/components/Sidebar";
-import { VmHeader } from "@/components/VmHeader";
-import {
-  ClearAclDialog,
-  PreviewAclDialog,
-  VerifyExitDialog,
-} from "@/components/dialogs/AclDialogs";
+import { ImagesView } from "@/components/ImagesView";
+import { NavSidebar } from "@/components/NavSidebar";
+import { SettingsView } from "@/components/SettingsView";
+import { VmListView } from "@/components/VmListView";
 import { CreateVmDialog } from "@/components/dialogs/CreateVmDialog";
 import { DeleteVmDialog } from "@/components/dialogs/DeleteVmDialog";
+import { OutboundIpDialog } from "@/components/dialogs/OutboundIpDialog";
 import { TurnOffDialog } from "@/components/dialogs/TurnOffDialog";
 import { api, isDemoMode } from "@/lib/api";
+import { loadLocalIsos, saveLocalIsos } from "@/lib/localImages";
 import { isAccessDeniedError } from "@/lib/rules";
+import {
+  loadSettings,
+  resolveImagesDir,
+  resolveVmBasePath,
+  saveSettings,
+} from "@/lib/settings";
 import type {
+  AppSettings,
   DeleteInfo,
   HostInfo,
+  LocalIsoRecord,
   ModalKind,
+  NavPage,
   PowerAction,
-  Probes,
   VM,
   View,
 } from "@/lib/types";
 
 export function App() {
+  const [activePage, setActivePage] = useState<NavPage>("vms");
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [localIsos, setLocalIsos] = useState<LocalIsoRecord[]>(() =>
+    loadLocalIsos(),
+  );
   const [machines, setMachines] = useState<VM[]>([]);
-  const [id, setId] = useState("");
-  const [view, setView] = useState<View>();
-  const [draft, setDraft] = useState<string[]>([]);
-  const [showDefaults, setShowDefaults] = useState(false);
-
-  const [busy, setBusy] = useState("正在发现虚拟机");
+  const [cachedImageCount, setCachedImageCount] = useState<number>();
+  const [refreshing, setRefreshing] = useState(true);
+  const [vmBusy, setVmBusy] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [time, setTime] = useState("");
   const [modal, setModal] = useState<ModalKind>("");
 
-  const [probes, setProbes] = useState<Probes>();
-  const [writeStatus, setWriteStatus] = useState("");
-  const [exitIp, setExitIp] = useState("");
-
   const [hostInfo, setHostInfo] = useState<HostInfo>();
+  const [loadingHostInfo, setLoadingHostInfo] = useState(false);
+  const [createPreset, setCreatePreset] = useState<{
+    isoPath?: string;
+    basePath?: string;
+  }>();
   const [deleteInfo, setDeleteInfo] = useState<DeleteInfo>();
+  const [turnOffTarget, setTurnOffTarget] = useState<VM>();
+  const [outboundVm, setOutboundVm] = useState<VM>();
 
-  const vm = machines.find((m) => m.id === id);
-  const nic = view?.adapters.find((n) => n.connected);
-  const needsAccess = !view && isAccessDeniedError(error);
-
-  const sortedDraft = [...draft].sort();
-  const currentEndpoints = [...(view?.endpoints ?? [])].sort();
-  const sameAsCurrent =
-    sortedDraft.length === currentEndpoints.length &&
-    sortedDraft.every((item, i) => item === currentEndpoints[i]);
-  const activeAdapters = view?.adapters.filter((a) => a.connected) ?? [];
-  const canClear =
-    activeAdapters.length === 1 && activeAdapters[0].rules.length > 0 && !busy;
+  const needsAccess = !machines.length && isAccessDeniedError(error);
+  const effectiveVmPath = resolveVmBasePath(settings, hostInfo);
+  const effectiveImagesDir = resolveImagesDir(settings, hostInfo);
 
   const stamp = () =>
     setTime(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
 
-  function resetResults() {
-    setProbes(undefined);
-    setExitIp("");
-    setWriteStatus("");
+  function setRowBusy(id: string, label: string) {
+    setVmBusy((prev) => {
+      if (!label) {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      }
+      return { ...prev, [id]: label };
+    });
   }
 
-  async function refresh(selected?: string, reloadList = false) {
-    if (selected && selected !== id) setShowDefaults(false);
-    setBusy(selected && !reloadList ? "正在读取规则" : "正在发现虚拟机");
+  const busyLabels = Object.values(vmBusy);
+  const headerStatus = refreshing
+    ? "正在发现虚拟机"
+    : busyLabels.length === 1
+      ? busyLabels[0]
+      : busyLabels.length > 1
+        ? `${busyLabels.length} 台虚拟机操作中`
+        : time
+          ? "上次刷新  " + time
+          : "";
+
+  function handleSaveSettings(next: AppSettings) {
+    setSettings(next);
+    saveSettings(next);
+  }
+
+  function handleLocalIsosChange(next: LocalIsoRecord[]) {
+    setLocalIsos(next);
+    saveLocalIsos(next);
+  }
+
+  function syncVmProtection(vmId: string, nextView: View) {
+    setMachines((prev) =>
+      prev.map((m) =>
+        m.id === vmId
+          ? { ...m, status: nextView.status, endpoints: nextView.endpoints }
+          : m,
+      ),
+    );
+  }
+
+  async function preloadHostInfo() {
+    setLoadingHostInfo(true);
+    try {
+      const info = await api.hostInfo();
+      setHostInfo(info);
+    } catch {
+      // Keep silent during background preload
+    } finally {
+      setLoadingHostInfo(false);
+    }
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listCachedImages(effectiveImagesDir)
+      .then((catalog) => {
+        if (cancelled) return;
+        const seen = new Set(
+          catalog.cachedIsos.map((c) => c.path.trim().toLowerCase()),
+        );
+        const uniqueLocalCount = localIsos.filter(
+          (l) => !seen.has(l.path.trim().toLowerCase()),
+        ).length;
+        setCachedImageCount(catalog.cachedIsos.length + uniqueLocalCount);
+      })
+      .catch(() => {
+        if (!cancelled) setCachedImageCount(undefined);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveImagesDir, localIsos]);
+
+  async function refresh() {
+    setRefreshing(true);
     setError("");
-    setView(undefined);
-    setDraft([]);
-    resetResults();
     setTime("");
     try {
-      let key = selected;
-      if (!key || reloadList) {
-        if (!reloadList) setMachines([]);
-        const list = await api.listVms();
-        setMachines(list);
-        key = (
-          list.find((m) => m.id === (selected || id)) ||
-          list.find((m) => m.name === "Claude-Seoul") ||
-          list[0]
-        )?.id;
-      }
-      setId(key || "");
-      if (key) {
-        const next = await api.readRules(key);
-        setView(next);
-        setDraft(next.endpoints);
-      }
+      const list = await api.listVms();
+      setMachines(list);
       stamp();
+      void preloadHostInfo();
     } catch (e) {
       setError(String(e));
     } finally {
-      setBusy("");
+      setRefreshing(false);
     }
   }
 
@@ -111,125 +158,95 @@ export function App() {
     void refresh();
   }, []);
 
-  async function openCreate() {
+  function openCreate(preset?: { isoPath?: string; basePath?: string }) {
     setError("");
-    setBusy("正在读取宿主机信息");
-    try {
-      const info = await api.hostInfo();
-      setHostInfo(info);
-      setModal("create");
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy("");
+    setCreatePreset(preset);
+    setModal("create");
+    if (!hostInfo && !loadingHostInfo) {
+      void preloadHostInfo();
     }
   }
 
-  async function openDelete() {
-    if (!id) return;
+  async function openDelete(targetId: string) {
     setError("");
-    setBusy("正在检查虚拟机磁盘");
+    setRowBusy(targetId, "正在检查磁盘");
     try {
-      const info = await api.inspectDeleteVm(id);
+      const info = await api.inspectDeleteVm(targetId);
       setDeleteInfo(info);
       setModal("delete");
     } catch (e) {
       setError(String(e));
     } finally {
-      setBusy("");
+      setRowBusy(targetId, "");
     }
   }
 
-  async function handlePower(action: PowerAction) {
-    if (!id) return;
+  async function handleToggleTpm(targetId: string, enabled: boolean) {
     setError("");
-    setModal("");
-    setBusy(
-      {
-        start: "正在启动虚拟机",
-        shutdown: "正在关闭虚拟机",
-        turnoff: "正在强制关闭虚拟机",
-      }[action],
-    );
+    setRowBusy(targetId, enabled ? "正在开启 TPM" : "正在关闭 TPM");
     try {
-      const updated = await api.powerVm(id, action);
+      const updated = await api.setTpm(targetId, enabled);
       setMachines((prev) =>
-        prev.map((m) => (m.id === updated.id ? updated : m)),
+        prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)),
       );
-      const next = await api.readRules(updated.id);
-      setView(next);
-      setDraft(next.endpoints);
       stamp();
     } catch (e) {
       setError(String(e));
     } finally {
-      setBusy("");
+      setRowBusy(targetId, "");
     }
   }
 
-  async function runAclAction(
-    action: "preview" | "apply" | "preview_clear" | "clear_rules" | "check_tcp",
-  ) {
+  async function handleConnect(targetId: string) {
+    setError("");
+    setRowBusy(targetId, "正在打开窗口");
+    try {
+      await api.connectVm(targetId);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setRowBusy(targetId, "");
+    }
+  }
+
+  async function handlePower(targetId: string, action: PowerAction) {
     setError("");
     setModal("");
-    setBusy(
+    setTurnOffTarget(undefined);
+    setRowBusy(
+      targetId,
       {
-        preview: "正在核对配置",
-        apply: "正在写入并检测端口",
-        preview_clear: "正在核对配置",
-        clear_rules: "正在清除规则",
-        check_tcp: "正在检测端口",
+        start: "正在启动",
+        shutdown: "正在关闭",
+        turnoff: "正在强制关闭",
       }[action],
     );
     try {
-      if (action === "preview") {
-        const next = await api.previewAcl(id, sortedDraft);
-        if (JSON.stringify(next) !== JSON.stringify(view)) resetResults();
-        setView(next);
-        setModal("preview");
-      } else if (action === "preview_clear") {
-        const next = await api.previewClearAcl(id);
-        if (JSON.stringify(next) !== JSON.stringify(view)) resetResults();
-        setView(next);
-        setModal("clear");
-      } else if (action === "clear_rules") {
-        resetResults();
-        const res = await api.clearAcl(id);
-        setView(res.view);
-        setDraft(res.view.endpoints);
-        setWriteStatus("已清除并回读确认");
-      } else if (action === "apply") {
-        resetResults();
-        const res = await api.applyAcl(id, sortedDraft);
-        setView(res.view);
-        setDraft(res.view.endpoints);
-        setProbes(res.probes);
-        setWriteStatus("已回读确认");
-      } else {
-        const res = await api.checkTcp(id);
-        if (JSON.stringify(res.view) !== JSON.stringify(view)) resetResults();
-        setView(res.view);
-        setProbes(res.probes);
-      }
+      const updated = await api.powerVm(targetId, action);
+      setMachines((prev) =>
+        prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)),
+      );
       stamp();
     } catch (e) {
-      resetResults();
       setError(String(e));
-      if (action === "apply" || action === "clear_rules") {
-        setWriteStatus("未确认成功");
-      }
-      try {
-        const latest = await api.readRules(id);
-        setView(latest);
-        if (action === "apply" || action === "clear_rules") {
-          setDraft(latest.endpoints);
-        }
-        stamp();
-      } catch {
-        setView(undefined);
-      }
     } finally {
-      setBusy("");
+      setRowBusy(targetId, "");
+    }
+  }
+
+  async function handleToggleNestedVirt(targetId: string, enabled: boolean) {
+    setError("");
+    setRowBusy(targetId, enabled ? "正在开启嵌套" : "正在关闭嵌套");
+    try {
+      const updated = await api.setNestedVirt(targetId, enabled);
+      setMachines((prev) =>
+        prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)),
+      );
+      stamp();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setRowBusy(targetId, "");
     }
   }
 
@@ -243,27 +260,28 @@ export function App() {
           VM Proxy Guard
         </div>
         <div className="flex items-center gap-4">
-          <small>
-            {isDemoMode
-              ? "模拟环境 · 不写入宿主机"
-              : busy || (time ? "上次刷新  " + time : "")}
-          </small>
-          <Button variant="outline" disabled={!!busy} onClick={() => refresh()}>
-            <RefreshCw className={busy ? "animate-spin" : ""} />
+          <small>{isDemoMode ? "模拟环境 · 不写入宿主机" : headerStatus}</small>
+          <Button
+            variant="outline"
+            disabled={refreshing}
+            onClick={() => refresh()}
+          >
+            <RefreshCw className={refreshing ? "animate-spin" : ""} />
             刷新
           </Button>
         </div>
       </header>
-      <div className="layout">
-        <Sidebar
-          machines={machines}
-          selectedId={id}
-          disabled={!!busy}
-          onSelect={(vmId) => refresh(vmId)}
-          onCreate={openCreate}
+
+      <div className="app-shell">
+        <NavSidebar
+          activePage={activePage}
+          vmCount={machines.length}
+          cachedImageCount={cachedImageCount}
+          onSelect={setActivePage}
         />
-        <main>
-          {error && (
+
+        <main className="page">
+          {error && activePage === "vms" && (
             <div className="warning" role="alert">
               <ShieldAlert size={18} />
               {needsAccess ? (
@@ -285,88 +303,76 @@ export function App() {
               <Button
                 variant="outline"
                 onClick={() => refresh()}
-                disabled={!!busy}
+                disabled={refreshing}
               >
                 重新读取
               </Button>
             </div>
           )}
-          {!vm || !view ? (
-            <section className="empty">
-              <Monitor size={38} />
-              {busy || (error ? "无法读取 Hyper-V 配置" : "未发现虚拟机")}
-            </section>
+
+          {activePage === "vms" ? (
+            <VmListView
+              machines={machines}
+              refreshing={refreshing}
+              vmBusy={vmBusy}
+              onOpenOutbound={(target) => {
+                setOutboundVm(target);
+                setModal("outbound");
+              }}
+              onCreate={() => openCreate()}
+              onPower={handlePower}
+              onConnect={handleConnect}
+              onToggleNestedVirt={handleToggleNestedVirt}
+              onToggleTpm={handleToggleTpm}
+              onRequestTurnOff={(target) => {
+                setTurnOffTarget(target);
+                setModal("turnoff");
+              }}
+              onRequestDelete={openDelete}
+            />
+          ) : activePage === "images" ? (
+            <ImagesView
+              imagesDir={effectiveImagesDir}
+              localIsos={localIsos}
+              onLocalIsosChange={handleLocalIsosChange}
+              onCacheCountChange={setCachedImageCount}
+              onCreateWithIso={(isoPath) =>
+                openCreate({ isoPath, basePath: effectiveVmPath })
+              }
+            />
           ) : (
-            <>
-              <VmHeader
-                vm={vm}
-                view={view}
-                disabled={!!busy}
-                onPower={handlePower}
-                onRequestTurnOff={() => setModal("turnoff")}
-                onRequestDelete={openDelete}
-              />
-              <div className="columns">
-                <ProxyPanel
-                  view={view}
-                  draft={draft}
-                  busy={!!busy}
-                  sameAsCurrent={sameAsCurrent}
-                  canClear={canClear}
-                  onDraftChange={setDraft}
-                  onPreview={() => runAclAction("preview")}
-                  onPreviewClear={() => runAclAction("preview_clear")}
-                />
-                <ResultPanel
-                  view={view}
-                  writeStatus={writeStatus}
-                  probes={probes}
-                  exitIp={exitIp}
-                  busy={!!busy}
-                  onCheckTcp={() => runAclAction("check_tcp")}
-                  onVerifyExit={() => setModal("verify")}
-                />
-              </div>
-              <AclTable
-                view={view}
-                showDefaults={showDefaults}
-                onToggleDefaults={() => setShowDefaults((visible) => !visible)}
-              />
-              <p className="note">
-                <LockKeyhole size={14} />
-                白名单对虚拟机内所有进程生效。应用后请在 Clash
-                中选择对应节点，并在虚拟机内验证出口。
-              </p>
-            </>
+            <SettingsView
+              settings={settings}
+              hostInfo={hostInfo}
+              onSave={handleSaveSettings}
+            />
           )}
         </main>
       </div>
 
-      <PreviewAclDialog
-        open={modal === "preview"}
-        vm={vm}
-        nic={nic}
-        view={view}
-        currentEndpoints={currentEndpoints}
-        targetEndpoints={sortedDraft}
-        onClose={() => setModal("")}
-        onApply={() => runAclAction("apply")}
-      />
-      <ClearAclDialog
-        open={modal === "clear"}
-        vm={vm}
-        nic={nic}
-        view={view}
-        onClose={() => setModal("")}
-        onConfirm={() => runAclAction("clear_rules")}
-      />
       <CreateVmDialog
         open={modal === "create"}
         hostInfo={hostInfo}
-        onClose={() => setModal("")}
-        onCreated={async (created) => {
+        loadingHostInfo={loadingHostInfo}
+        settings={settings}
+        imagesDir={effectiveImagesDir}
+        localIsos={localIsos}
+        initialIsoPath={createPreset?.isoPath}
+        initialBasePath={createPreset?.basePath}
+        onClose={() => {
           setModal("");
-          await refresh(created.id, true);
+          setCreatePreset(undefined);
+        }}
+        onCreated={async () => {
+          setModal("");
+          setCreatePreset(undefined);
+          setActivePage("vms");
+          await refresh();
+        }}
+        onManageImages={() => {
+          setModal("");
+          setCreatePreset(undefined);
+          setActivePage("images");
         }}
       />
       <DeleteVmDialog
@@ -376,22 +382,29 @@ export function App() {
         onDeleted={async () => {
           setModal("");
           setDeleteInfo(undefined);
-          await refresh(undefined, true);
+          await refresh();
         }}
       />
       <TurnOffDialog
         open={modal === "turnoff"}
-        vm={vm}
-        disabled={!!busy}
-        onClose={() => setModal("")}
-        onConfirm={() => handlePower("turnoff")}
+        vm={turnOffTarget}
+        disabled={!!turnOffTarget && !!vmBusy[turnOffTarget.id]}
+        onClose={() => {
+          setModal("");
+          setTurnOffTarget(undefined);
+        }}
+        onConfirm={() => {
+          if (turnOffTarget) void handlePower(turnOffTarget.id, "turnoff");
+        }}
       />
-      <VerifyExitDialog
-        open={modal === "verify"}
-        vm={vm}
-        currentEndpoints={currentEndpoints}
-        onClose={() => setModal("")}
-        onRecord={setExitIp}
+      <OutboundIpDialog
+        open={modal === "outbound"}
+        vm={outboundVm}
+        onClose={() => {
+          setModal("");
+          setOutboundVm(undefined);
+        }}
+        onSyncProtection={syncVmProtection}
       />
     </>
   );

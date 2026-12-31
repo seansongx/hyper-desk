@@ -3,6 +3,14 @@ export type VM = {
   name: string;
   state: string;
   switches: string[];
+  cpu?: number;
+  memoryGb?: number;
+  generation?: number;
+  dynamicMemory?: boolean;
+  nestedVirtualization?: boolean;
+  tpmEnabled?: boolean;
+  status?: "protected" | "check" | "open" | "blocked";
+  endpoints?: string[];
 };
 
 export type Rule = {
@@ -64,6 +72,8 @@ export type CreateVmInput = {
   cpu: number;
   memoryGb: number;
   dynamicMemory: boolean;
+  nestedVirtualization: boolean;
+  tpmEnabled: boolean;
   switchName: string;
   basePath: string;
   diskMode: DiskMode;
@@ -86,5 +96,127 @@ export type DeleteVmResult = {
   skippedFiles: string[];
 };
 
-export type ModalKind =
-  "" | "preview" | "clear" | "verify" | "create" | "delete" | "turnoff";
+export type NavPage = "vms" | "images" | "settings";
+
+export type AppSettings = {
+  vmBasePath: string;
+  imagesDir: string;
+  defaultSwitch: string;
+  defaultGeneration: 1 | 2;
+  defaultCpu: number;
+  defaultMemoryGb: number;
+  defaultDynamicMemory: boolean;
+  defaultNestedVirtualization: boolean;
+  defaultTpmEnabled: boolean;
+  defaultDiskGb: number;
+};
+
+export type ModalKind = "" | "create" | "delete" | "turnoff" | "outbound";
+
+export type ImageRegion = "cn" | "us" | "kr" | "jp";
+
+export type OsGroup =
+  "windows" | "ubuntu" | "debian" | "rhel" | "linux" | "other";
+
+export type MirrorSource = "mirror" | "official";
+
+export type PresetImage = {
+  id: string;
+  osGroup: OsGroup;
+  region: ImageRegion | null;
+  label: string;
+  locale: string;
+  title: string;
+  subtitle: string;
+  fileName: string;
+  downloadKind: "microsoft_page" | "direct";
+  mirrorUrl: string;
+  officialUrl: string;
+  cachedPath: string;
+  sizeBytes: number;
+};
+
+export type RegionImage = {
+  region: ImageRegion;
+  label: string;
+  locale: string;
+  title: string;
+  fileName: string;
+  officialUrl: string;
+  cachedPath: string;
+  sizeBytes: number;
+};
+
+export type ExtraIso = {
+  fileName: string;
+  path: string;
+  sizeBytes: number;
+  osGroup: OsGroup;
+  displayName?: string;
+  version?: string;
+  arch?: string;
+  locale?: string;
+  volumeId?: string;
+};
+
+export type CachedIso = {
+  fileName: string;
+  path: string;
+  sizeBytes: number;
+  osGroup: OsGroup;
+  displayName: string;
+  version: string;
+  arch: string;
+  locale: string;
+  volumeId: string;
+};
+
+export type LocalIsoRecord = {
+  path: string;
+  fileName: string;
+  osGroup: OsGroup;
+  sizeBytes: number;
+  exists?: boolean;
+  displayName?: string;
+  version?: string;
+  arch?: string;
+  locale?: string;
+  volumeId?: string;
+};
+
+export type InspectedIso = {
+  path: string;
+  fileName: string;
+  sizeBytes: number;
+  exists: boolean;
+  osGroup: OsGroup;
+  displayName?: string;
+  version?: string;
+  arch?: string;
+  locale?: string;
+  volumeId?: string;
+};
+
+export type ImageCatalog = {
+  cacheDir: string;
+  presets: PresetImage[];
+  regions: RegionImage[];
+  extraIsos: ExtraIso[];
+  cachedIsos: CachedIso[];
+};
+
+export type DownloadProgress = {
+  id?: string;
+  region: ImageRegion | "";
+  downloaded: number;
+  total: number;
+  speed: number;
+  percent: number | null;
+};
+
+export type DownloadResult = {
+  id?: string;
+  region: ImageRegion | "";
+  path: string;
+  sizeBytes: number;
+};

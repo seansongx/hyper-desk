@@ -3,7 +3,7 @@
 ## Project Structure
 
 - `src/main.tsx` mounts `src/App.tsx`, which coordinates VM selection, ACL actions, and dialogs. Keep feature panels in `src/components/`, modal dialogs in `src/components/dialogs/`, shadcn/ui primitives in `src/components/ui/`, domain types/API/helpers in `src/lib/` (`types.ts`, `api.ts`, `rules.ts`, `utils.ts`), and browser-only mock data in `src/demo.ts`.
-- `src-tauri/src/main.rs` registers thin Tauri commands backed by `validation.rs` (input checks), `acl.rs` (`PlanStore` and TCP probing), `bridge.rs` (embedded PowerShell script execution), and `dev_session.rs` (development UAC relay).
+- `src-tauri/src/main.rs` registers thin Tauri commands backed by `validation.rs` (input checks), `acl.rs` (`PlanStore` and TCP probing), `images.rs` (Windows regional ISO cache and streaming download), `bridge.rs` (embedded PowerShell script execution), and `dev_session.rs` (development UAC relay).
 - `src-tauri/scripts/` splits Hyper-V logic into `common.ps1` (mutex/path/VM discovery), `acl.ps1` (extended ACL inspection and safe writes), and `vm.ps1` (create, delete, power lifecycle), routed by `src-tauri/guard.ps1`.
 - `tests/` contains PowerShell simulations and Playwright browser tests. Application icons live in `src-tauri/icons/`, with `icon.svg` at the repository root.
 

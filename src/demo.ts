@@ -1,9 +1,17 @@
+import { detectOsGroup } from "./lib/localImages";
+
 type MockDisk = { path: string; parentPath?: string };
 type MockVm = {
   id: string;
   name: string;
   state: string;
   switches: string[];
+  cpu: number;
+  memoryGb: number;
+  generation: number;
+  dynamicMemory: boolean;
+  nestedVirtualization: boolean;
+  tpmEnabled: boolean;
   path: string;
   disks: MockDisk[];
   endpoints: string[];
@@ -15,6 +23,12 @@ const machines: MockVm[] = [
     id: "demo-000",
     state: "Running",
     switches: ["Default Switch"],
+    cpu: 4,
+    memoryGb: 16,
+    generation: 2,
+    dynamicMemory: false,
+    nestedVirtualization: true,
+    tpmEnabled: true,
     path: "D:\\Dev\\VMs\\Claude-Seoul",
     disks: [
       {
@@ -28,6 +42,12 @@ const machines: MockVm[] = [
     id: "demo-001",
     state: "Off",
     switches: ["Default Switch"],
+    cpu: 4,
+    memoryGb: 8,
+    generation: 2,
+    dynamicMemory: true,
+    nestedVirtualization: false,
+    tpmEnabled: false,
     path: "D:\\Dev\\VMs\\REA",
     disks: [{ path: "D:\\Dev\\VMs\\REA\\Virtual Hard Disks\\REA.vhdx" }],
     endpoints: [],
@@ -36,12 +56,259 @@ const machines: MockVm[] = [
 
 let nextDemoId = 2;
 
+type DemoPreset = {
+  id: string;
+  osGroup: "windows" | "ubuntu" | "debian" | "rhel" | "linux";
+  region: "cn" | "us" | "kr" | "jp" | null;
+  label: string;
+  locale: string;
+  title: string;
+  subtitle: string;
+  fileName: string;
+  downloadKind: "microsoft_page" | "direct";
+  mirrorUrl: string;
+  officialUrl: string;
+  sizeBytes: number;
+};
+
+const demoPresets: DemoPreset[] = [
+  {
+    id: "win11-cn",
+    osGroup: "windows",
+    region: "cn",
+    label: "中国",
+    locale: "zh-CN",
+    title: "Windows 11（简体中文）",
+    subtitle: "微软官网多版本 ISO（需手动选择语言后自动接管）",
+    fileName: "Win11_zh-CN_x64.iso",
+    downloadKind: "microsoft_page",
+    mirrorUrl: "",
+    officialUrl: "https://www.microsoft.com/zh-cn/software-download/windows11",
+    sizeBytes: 5821440000,
+  },
+  {
+    id: "win11-us",
+    osGroup: "windows",
+    region: "us",
+    label: "美国",
+    locale: "en-US",
+    title: "Windows 11（英语 · 美国）",
+    subtitle: "微软官网多版本 ISO（需手动选择语言后自动接管）",
+    fileName: "Win11_en-US_x64.iso",
+    downloadKind: "microsoft_page",
+    mirrorUrl: "",
+    officialUrl: "https://www.microsoft.com/en-us/software-download/windows11",
+    sizeBytes: 0,
+  },
+  {
+    id: "win11-kr",
+    osGroup: "windows",
+    region: "kr",
+    label: "韩国",
+    locale: "ko-KR",
+    title: "Windows 11（韩语）",
+    subtitle: "微软官网多版本 ISO（需手动选择语言后自动接管）",
+    fileName: "Win11_ko-KR_x64.iso",
+    downloadKind: "microsoft_page",
+    mirrorUrl: "",
+    officialUrl: "https://www.microsoft.com/ko-kr/software-download/windows11",
+    sizeBytes: 0,
+  },
+  {
+    id: "win11-jp",
+    osGroup: "windows",
+    region: "jp",
+    label: "日本",
+    locale: "ja-JP",
+    title: "Windows 11（日语）",
+    subtitle: "微软官网多版本 ISO（需手动选择语言后自动接管）",
+    fileName: "Win11_ja-JP_x64.iso",
+    downloadKind: "microsoft_page",
+    mirrorUrl: "",
+    officialUrl: "https://www.microsoft.com/ja-jp/software-download/windows11",
+    sizeBytes: 0,
+  },
+  {
+    id: "ubuntu-2404-server",
+    osGroup: "ubuntu",
+    region: null,
+    label: "Server",
+    locale: "amd64",
+    title: "Ubuntu 24.04 LTS Server",
+    subtitle: "长期支持服务器版（自动解析最新小版本）",
+    fileName: "ubuntu-24.04-live-server-amd64.iso",
+    downloadKind: "direct",
+    mirrorUrl: "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/24.04/",
+    officialUrl: "https://releases.ubuntu.com/24.04/",
+    sizeBytes: 0,
+  },
+  {
+    id: "ubuntu-2404-desktop",
+    osGroup: "ubuntu",
+    region: null,
+    label: "Desktop",
+    locale: "amd64",
+    title: "Ubuntu 24.04 LTS Desktop",
+    subtitle: "长期支持桌面版（自动解析最新小版本）",
+    fileName: "ubuntu-24.04-desktop-amd64.iso",
+    downloadKind: "direct",
+    mirrorUrl: "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/24.04/",
+    officialUrl: "https://releases.ubuntu.com/24.04/",
+    sizeBytes: 0,
+  },
+  {
+    id: "debian-stable-netinst",
+    osGroup: "debian",
+    region: null,
+    label: "Netinst",
+    locale: "amd64",
+    title: "Debian Stable Netinst",
+    subtitle: "当前稳定版网络安装镜像（轻量快速）",
+    fileName: "debian-stable-amd64-netinst.iso",
+    downloadKind: "direct",
+    mirrorUrl:
+      "https://mirrors.tuna.tsinghua.edu.cn/debian-cd/current/amd64/iso-cd/",
+    officialUrl: "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/",
+    sizeBytes: 0,
+  },
+  {
+    id: "rocky-9-minimal",
+    osGroup: "rhel",
+    region: null,
+    label: "Minimal",
+    locale: "x86_64",
+    title: "Rocky Linux 9 Minimal",
+    subtitle: "RHEL 兼容最小化镜像（南大 / 官方源）",
+    fileName: "Rocky-9-latest-x86_64-minimal.iso",
+    downloadKind: "direct",
+    mirrorUrl:
+      "https://mirrors.nju.edu.cn/rocky/9/isos/x86_64/Rocky-9-latest-x86_64-minimal.iso",
+    officialUrl:
+      "https://download.rockylinux.org/pub/rocky/9/isos/x86_64/Rocky-9-latest-x86_64-minimal.iso",
+    sizeBytes: 0,
+  },
+  {
+    id: "alma-9-minimal",
+    osGroup: "rhel",
+    region: null,
+    label: "Minimal",
+    locale: "x86_64",
+    title: "AlmaLinux 9 Minimal",
+    subtitle: "RHEL 兼容最小化镜像（南大 / 官方源）",
+    fileName: "AlmaLinux-9-latest-x86_64-minimal.iso",
+    downloadKind: "direct",
+    mirrorUrl:
+      "https://mirrors.nju.edu.cn/almalinux/9/isos/x86_64/AlmaLinux-9-latest-x86_64-minimal.iso",
+    officialUrl:
+      "https://repo.almalinux.org/almalinux/9/isos/x86_64/AlmaLinux-9-latest-x86_64-minimal.iso",
+    sizeBytes: 0,
+  },
+  {
+    id: "arch-latest",
+    osGroup: "linux",
+    region: null,
+    label: "Rolling",
+    locale: "x86_64",
+    title: "Arch Linux（最新版）",
+    subtitle: "滚动发行版最新安装镜像（清华 / 官方源）",
+    fileName: "archlinux-x86_64.iso",
+    downloadKind: "direct",
+    mirrorUrl:
+      "https://mirrors.tuna.tsinghua.edu.cn/archlinux/iso/latest/archlinux-x86_64.iso",
+    officialUrl:
+      "https://geo.mirror.pkgbuild.com/iso/latest/archlinux-x86_64.iso",
+    sizeBytes: 0,
+  },
+  {
+    id: "alpine-latest",
+    osGroup: "linux",
+    region: null,
+    label: "Standard",
+    locale: "x86_64",
+    title: "Alpine Linux Standard",
+    subtitle: "超轻量安全 Linux 稳定版（约 200 MB）",
+    fileName: "alpine-standard-x86_64.iso",
+    downloadKind: "direct",
+    mirrorUrl:
+      "https://mirrors.tuna.tsinghua.edu.cn/alpine/latest-stable/releases/x86_64/",
+    officialUrl:
+      "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/",
+    sizeBytes: 0,
+  },
+];
+
+let cancelDemoDownload = false;
+
 const norm = (p: string) => p.replace(/\\+$/, "").toLowerCase();
+
+function mockIsoMeta(
+  fileName: string,
+  fallbackTitle?: string,
+  fallbackLocale?: string,
+) {
+  const lower = fileName.toLowerCase();
+  const osGroup = detectOsGroup(fileName);
+  let arch = "";
+  if (lower.includes("arm64")) arch = "arm64";
+  else if (lower.includes("amd64")) arch = "amd64";
+  else if (lower.includes("x86_64")) arch = "x86_64";
+  else if (lower.includes("x64")) arch = "x64";
+
+  let locale = fallbackLocale || "";
+  if (!locale) {
+    if (lower.includes("zh-cn")) locale = "zh-CN";
+    else if (lower.includes("en-us")) locale = "en-US";
+    else if (lower.includes("ja-jp")) locale = "ja-JP";
+    else if (lower.includes("ko-kr")) locale = "ko-KR";
+  }
+
+  let version = "";
+  const verMatch = fileName.match(/\d+\.\d+(?:\.\d+)?/);
+  if (verMatch) version = verMatch[0];
+
+  let displayName = fallbackTitle || fileName.replace(/\.iso$/i, "");
+  let volumeId = "";
+  if (osGroup === "windows") {
+    displayName = lower.includes("win10") ? "Windows 10" : "Windows 11";
+    volumeId = locale
+      ? `CCCOMA_X64FRE_${locale.toUpperCase()}_DV9`
+      : "CCCOMA_X64FRE_DV9";
+    if (!arch) arch = "x64";
+  } else if (osGroup === "ubuntu") {
+    const edition = lower.includes("server")
+      ? " Server"
+      : lower.includes("desktop")
+        ? " Desktop"
+        : "";
+    displayName = version
+      ? `Ubuntu ${version} LTS${edition}`
+      : `Ubuntu${edition}`;
+    volumeId = version
+      ? `Ubuntu${edition.trim() ? "-" + edition.trim() : ""} ${version} LTS ${arch || "amd64"}`
+      : "";
+  }
+  return {
+    osGroup,
+    displayName,
+    version,
+    arch,
+    locale,
+    volumeId,
+  };
+}
 const summary = (vm: MockVm) => ({
   id: vm.id,
   name: vm.name,
   state: vm.state,
   switches: [...vm.switches],
+  cpu: vm.cpu,
+  memoryGb: vm.memoryGb,
+  generation: vm.generation,
+  dynamicMemory: vm.dynamicMemory,
+  nestedVirtualization: vm.nestedVirtualization,
+  tpmEnabled: vm.tpmEnabled,
+  status: vm.endpoints.length ? "protected" : "open",
+  endpoints: [...vm.endpoints],
 });
 
 function protectedDisks(excludeId: string): Set<string> {
@@ -69,12 +336,157 @@ function protectedDisks(excludeId: string): Set<string> {
   return set;
 }
 
-export function mock(cmd: string, args: Record<string, unknown>) {
+export async function mock(cmd: string, args: Record<string, unknown>) {
   if (cmd === "list_vms") return machines.map(summary);
+  if (cmd === "list_cached_images") {
+    const cacheDir = String(args.imagesDir ?? "D:\\Dev\\VMs\\_images").replace(
+      /\\+$/,
+      "",
+    );
+    const cachedIsos = demoPresets
+      .filter((p) => p.sizeBytes > 0)
+      .map((p) => ({
+        fileName: p.fileName,
+        path: `${cacheDir}\\${p.fileName}`,
+        sizeBytes: p.sizeBytes,
+        ...mockIsoMeta(p.fileName, p.title, p.locale),
+      }));
+    return {
+      cacheDir,
+      presets: demoPresets.map((p) => ({
+        ...p,
+        cachedPath: p.sizeBytes > 0 ? `${cacheDir}\\${p.fileName}` : "",
+      })),
+      regions: demoPresets
+        .filter((p) => p.region !== null)
+        .map((p) => ({
+          region: p.region,
+          label: p.label,
+          locale: p.locale,
+          title: p.title,
+          fileName: p.fileName,
+          officialUrl: p.officialUrl,
+          sizeBytes: p.sizeBytes,
+          cachedPath: p.sizeBytes > 0 ? `${cacheDir}\\${p.fileName}` : "",
+        })),
+      extraIsos: [],
+      cachedIsos,
+    };
+  }
+  if (cmd === "pick_local_iso") {
+    return {
+      files: [
+        {
+          path: "F:\\Downloads\\ubuntu-24.04.5-live-server-amd64.iso",
+          fileName: "ubuntu-24.04.5-live-server-amd64.iso",
+          sizeBytes: 2576980377,
+          exists: true,
+          osGroup: "ubuntu",
+          displayName: "Ubuntu 24.04.5 LTS Server",
+          version: "24.04.5 LTS",
+          arch: "amd64",
+          locale: "",
+          volumeId: "Ubuntu-Server 24.04.5 LTS amd64",
+        },
+      ],
+    };
+  }
+  if (cmd === "inspect_local_isos") {
+    const paths = Array.isArray(args.paths) ? args.paths : [];
+    return paths.map((raw) => {
+      const p = String(raw ?? "").trim();
+      const fileName = p.split(/[/\\]/).pop() || p;
+      return {
+        path: p,
+        fileName,
+        sizeBytes: 2576980377,
+        exists: true,
+        ...mockIsoMeta(fileName),
+      };
+    });
+  }
+  if (cmd === "delete_cached_image") {
+    const fileName = String(args.fileName ?? "");
+    const target = demoPresets.find((p) => p.fileName === fileName);
+    if (target) target.sizeBytes = 0;
+    return { deleted: true, fileName };
+  }
+  if (cmd === "open_images_dir") {
+    const imagesDir = String(args.imagesDir ?? "D:\\Dev\\VMs\\_images").replace(
+      /\\+$/,
+      "",
+    );
+    return { opened: true, path: imagesDir };
+  }
+  if (cmd === "open_download_page") {
+    const regionCode = String(args.region ?? "");
+    const target = demoPresets.find(
+      (p) => p.region === regionCode || p.id === regionCode,
+    );
+    if (!target) throw new Error("不支持的预设镜像");
+    window.setTimeout(() => {
+      window.dispatchEvent(
+        new CustomEvent("demo-iso-download-captured", {
+          detail: {
+            region: target.region ?? target.id,
+            url: `https://software.download.prss.microsoft.com/dbazure/${target.fileName}?t=demo`,
+          },
+        }),
+      );
+    }, 80);
+    return { opened: true };
+  }
+  if (cmd === "cancel_image_download") {
+    cancelDemoDownload = true;
+    return { cancelled: true };
+  }
+  if (cmd === "start_image_download") {
+    const targetKey = String(args.region ?? "");
+    const url = String(args.url ?? "").trim();
+    const imagesDir = String(args.imagesDir ?? "D:\\Dev\\VMs\\_images").replace(
+      /\\+$/,
+      "",
+    );
+    const target = demoPresets.find(
+      (p) => p.id === targetKey || p.region === targetKey,
+    );
+    if (!target) throw new Error("不支持的预设镜像");
+    if (!url) {
+      if (target.downloadKind !== "direct") {
+        throw new Error(
+          "请先粘贴该地区 Windows ISO 的直链地址或通过微软官网获取",
+        );
+      }
+    } else if (!/^https?:\/\/\S+$/i.test(url)) {
+      throw new Error("下载链接必须以 http:// 或 https:// 开头");
+    }
+    cancelDemoDownload = false;
+    const total = target.osGroup === "windows" ? 5400000000 : 2800000000;
+    for (const percent of [35, 72, 100]) {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      if (cancelDemoDownload) throw new Error("已取消下载");
+      window.dispatchEvent(
+        new CustomEvent("demo-iso-download-progress", {
+          detail: {
+            id: target.id,
+            region: target.region ?? "",
+            downloaded: Math.round((total * percent) / 100),
+            total,
+            speed: 98000000,
+            percent,
+          },
+        }),
+      );
+    }
+    target.sizeBytes = total;
+    return {
+      id: target.id,
+      region: target.region ?? "",
+      path: `${imagesDir}\\${target.fileName}`,
+      sizeBytes: total,
+    };
+  }
   if (cmd === "host_info") {
-    const existingVhds = Array.from(
-      new Set(machines.flatMap((m) => m.disks.map((d) => d.path))),
-    ).sort();
     return {
       switches: [{ name: "Default Switch", type: "Internal" }],
       defaultPath: "D:\\Dev\\VMs",
@@ -83,8 +495,13 @@ export function mock(cmd: string, args: Record<string, unknown>) {
         "C:\\ProgramData\\Microsoft\\Windows\\Hyper-V",
       ],
       maxCpu: 16,
-      existingVhds,
+      existingVhds: [],
     };
+  }
+  if (cmd === "list_vhds") {
+    return Array.from(
+      new Set(machines.flatMap((m) => m.disks.map((d) => d.path))),
+    ).sort();
   }
   if (cmd === "create_vm") {
     const spec = (args.spec ?? args) as Record<string, unknown>;
@@ -101,11 +518,21 @@ export function mock(cmd: string, args: Record<string, unknown>) {
     const diskMode = String(spec.diskMode ?? "blank");
     const sourceVhd = String(spec.sourceVhd ?? "").trim();
     const switchName = String(spec.switchName ?? "").trim();
+    const generation = Number(spec.generation ?? 2);
+    const nestedVirtualization = Boolean(spec.nestedVirtualization);
+    const tpmEnabled =
+      generation === 2 ? Boolean(spec.tpmEnabled ?? true) : false;
     const created: MockVm = {
       id: `demo-00${nextDemoId++}`,
       name,
       state: "Off",
       switches: [switchName],
+      cpu: Number(spec.cpu ?? 4),
+      memoryGb: Number(spec.memoryGb ?? 8),
+      generation,
+      dynamicMemory: nestedVirtualization ? false : Boolean(spec.dynamicMemory),
+      nestedVirtualization,
+      tpmEnabled,
       path: vmPath,
       disks: [
         {
@@ -160,6 +587,28 @@ export function mock(cmd: string, args: Record<string, unknown>) {
     if (action === "start") vm.state = "Running";
     else if (action === "shutdown" || action === "turnoff") vm.state = "Off";
     else throw new Error("无效电源操作");
+    return summary(vm);
+  }
+  if (cmd === "connect_vm") {
+    return summary(vm);
+  }
+  if (cmd === "set_nested_virt") {
+    if (vm.state !== "Off") {
+      throw new Error("修改嵌套虚拟化前请先关闭虚拟机");
+    }
+    const enabled = Boolean(args.enabled);
+    vm.nestedVirtualization = enabled;
+    if (enabled) vm.dynamicMemory = false;
+    return summary(vm);
+  }
+  if (cmd === "set_tpm") {
+    if (vm.generation !== 2) {
+      throw new Error("只有第 2 代虚拟机支持 TPM 2.0");
+    }
+    if (vm.state !== "Off") {
+      throw new Error("修改 TPM 2.0 前请先关闭虚拟机");
+    }
+    vm.tpmEnabled = Boolean(args.enabled);
     return summary(vm);
   }
   if (cmd === "apply") {

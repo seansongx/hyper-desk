@@ -69,23 +69,52 @@ test("verified defaults can be revealed without hiding conflicting rules", async
       },
     });
   });
+
   await page.goto("/");
-  const rows = page.locator("tbody tr");
+
+  // protected VM
+  await page
+    .locator("tr", { hasText: "protected" })
+    .getByRole("button", { name: "更多" })
+    .click();
+  await page.getByRole("menuitem", { name: "出站 IP" }).click();
+  let dialog = page.getByRole("dialog", { name: /protected · 出站 IP 设置/ });
+  await dialog.getByRole("button", { name: /查看底层 ACL 规则/ }).click();
+  let rows = dialog.locator("tbody tr");
   await expect(rows).toHaveCount(2);
-  await expect(page.getByText("10.0.0.1")).toHaveCount(0);
-  await page.getByText("显示默认规则（3）").click();
+  await expect(dialog.getByText("10.0.0.1")).toHaveCount(0);
+  await dialog.getByText("显示默认规则（3）").click();
   await expect(rows).toHaveCount(5);
-  await expect(page.getByText("10.0.0.1")).toBeVisible();
-  await page.getByText("收起默认规则（3）").click();
+  await expect(dialog.getByText("10.0.0.1")).toBeVisible();
+  await dialog.getByText("收起默认规则（3）").click();
   await expect(rows).toHaveCount(2);
-  await page.getByText("blocked", { exact: true }).click();
-  await expect(page.getByText(/仅有默认规则/)).toBeVisible();
-  await page.getByText("check", { exact: true }).click();
+  await dialog.getByRole("button", { name: "关闭" }).click();
+
+  // blocked VM
+  await page
+    .locator("tr", { hasText: "blocked" })
+    .getByRole("button", { name: "更多" })
+    .click();
+  await page.getByRole("menuitem", { name: "出站 IP" }).click();
+  dialog = page.getByRole("dialog", { name: /blocked · 出站 IP 设置/ });
+  await dialog.getByRole("button", { name: /查看底层 ACL 规则/ }).click();
+  await expect(dialog.getByText(/仅有默认规则/)).toBeVisible();
+  await dialog.getByRole("button", { name: "关闭" }).click();
+
+  // check VM
+  await page
+    .locator("tr", { hasText: "check" })
+    .getByRole("button", { name: "更多" })
+    .click();
+  await page.getByRole("menuitem", { name: "出站 IP" }).click();
+  dialog = page.getByRole("dialog", { name: /check · 出站 IP 设置/ });
+  await dialog.getByRole("button", { name: /查看底层 ACL 规则/ }).click();
+  rows = dialog.locator("tbody tr");
   await expect(rows).toHaveCount(6);
-  await expect(page.getByText("8.8.8.8")).toBeVisible();
-  await expect(page.getByText("192.0.2.0/24")).toBeVisible();
-  await expect(page.getByText("10.0.0.2")).toBeVisible();
-  await page.getByText("显示默认规则（2）").click();
+  await expect(dialog.getByText("8.8.8.8")).toBeVisible();
+  await expect(dialog.getByText("192.0.2.0/24")).toBeVisible();
+  await expect(dialog.getByText("10.0.0.2")).toBeVisible();
+  await dialog.getByText("显示默认规则（2）").click();
   await expect(rows).toHaveCount(8);
-  await expect(page.getByRole("button", { name: "完全开放" })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "完全开放" })).toBeEnabled();
 });
