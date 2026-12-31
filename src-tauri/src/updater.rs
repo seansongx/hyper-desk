@@ -1,4 +1,6 @@
 use crate::bridge::{powershell, Reply};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use minisign_verify::{PublicKey, Signature};
 use serde_json::{json, Value};
 use std::{
     cmp::Ordering,
@@ -16,6 +18,11 @@ const GITHUB_REPO: &str = "seansongx/hyper-desk";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES_API_URL: &str = "https://api.github.com/repos/seansongx/hyper-desk/releases/latest";
 const RELEASES_PAGE_URL: &str = "https://github.com/seansongx/hyper-desk/releases";
+const CHECKSUMS_FILE: &str = "SHA256SUMS.txt";
+const CHECKSUMS_SIG_FILE: &str = "SHA256SUMS.txt.sig";
+// Minisign public key (Tauri signer format). The private key lives only in
+// the TAURI_SIGNING_PRIVATE_KEY GitHub Actions secret.
+const UPDATE_PUBLIC_KEY: &str = include_str!("../updater.pub");
 
 const CHECK_RELEASE_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
@@ -73,6 +80,7 @@ $url = $env:UPD_URL
 $part = $env:UPD_PART
 $final = $env:UPD_FINAL
 $checksumsUrl = $env:UPD_CHECKSUMS_URL
+$sigUrl = $env:UPD_SIG_URL
 $ua = $env:UPD_UA
 $client = $null
 $response = $null
@@ -84,6 +92,15 @@ try {
     $client = [System.Net.Http.HttpClient]::new($handler)
     $client.Timeout = [System.Threading.Timeout]::InfiniteTimeSpan
     $client.DefaultRequestHeaders.UserAgent.ParseAdd($ua)
+    if ([string]::IsNullOrWhiteSpace($checksumsUrl) -or [string]::IsNullOrWhiteSpace($sigUrl)) {
+        throw '该版本缺少签名校验文件，已拒绝自动更新'
+    }
+    try {
+        $checksumsB64 = [Convert]::ToBase64String($client.GetByteArrayAsync($checksumsUrl).GetAwaiter().GetResult())
+        $sigB64 = [Convert]::ToBase64String($client.GetByteArrayAsync($sigUrl).GetAwaiter().GetResult())
+    } catch {
+        throw "下载签名校验文件失败：$($_.Exception.Message)"
+    }
     $response = $client.GetAsync($url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
     if (-not $response.IsSuccessStatusCode) {
         throw "下载更新包失败：HTTP $([int]$response.StatusCode) $($response.ReasonPhrase)"
@@ -124,16 +141,16 @@ try {
     [Console]::WriteLine((ConvertTo-Json -Compress @{ downloaded = $downloaded; total = $downloaded; speed = $speed }))
     [Console]::Out.Flush()
 
-    $checksumsText = ''
-    if (-not [string]::IsNullOrWhiteSpace($checksumsUrl)) {
-        try {
-            $checksumsText = $client.GetStringAsync($checksumsUrl).GetAwaiter().GetResult()
-        } catch {
-            $checksumsText = ''
-        }
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    $hfs = $null
+    try {
+        $hfs = [IO.File]::OpenRead($final)
+        $sha256 = ([BitConverter]::ToString($hasher.ComputeHash($hfs)) -replace '-', '').ToLowerInvariant()
+    } finally {
+        if ($null -ne $hfs) { $hfs.Dispose() }
+        $hasher.Dispose()
     }
-    $sha256 = (Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash.ToLower()
-    [Console]::WriteLine((ConvertTo-Json -Compress @{ done = $true; sha256 = $sha256; checksumsText = $checksumsText }))
+    [Console]::WriteLine((ConvertTo-Json -Compress @{ done = $true; sha256 = $sha256; checksums = $checksumsB64; signature = $sigB64 }))
     [Console]::Out.Flush()
 } catch {
     [Console]::Error.Write($_.Exception.Message)
@@ -225,11 +242,23 @@ struct SelectedAsset {
     size: u64,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct VerificationUrls {
+    checksums: Option<String>,
+    signature: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 struct UpdatePlan {
     latest_version: String,
     asset: SelectedAsset,
-    checksums_url: Option<String>,
+    verification: VerificationUrls,
+}
+
+struct DownloadResult {
+    sha256: String,
+    checksums: Vec<u8>,
+    signature: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -394,11 +423,11 @@ fn current_install_kind() -> &'static str {
 fn select_release_asset(
     assets: &[Value],
     install_kind: &str,
-) -> (Option<SelectedAsset>, Option<String>) {
+) -> (Option<SelectedAsset>, VerificationUrls) {
     let mut portable: Option<SelectedAsset> = None;
     let mut nsis: Option<SelectedAsset> = None;
     let mut msi: Option<SelectedAsset> = None;
-    let mut checksums_url: Option<String> = None;
+    let mut verification = VerificationUrls::default();
 
     for item in assets {
         let Some(name) = item["name"].as_str() else {
@@ -410,10 +439,12 @@ fn select_release_asset(
         let size = item["size"].as_u64().unwrap_or(0);
         let lower = name.to_ascii_lowercase();
 
-        if lower == "sha256sums.txt" {
-            if let Ok(valid) = validate_github_url(raw_url) {
-                checksums_url = Some(valid);
-            }
+        if lower == CHECKSUMS_FILE.to_ascii_lowercase() {
+            verification.checksums = validate_github_url(raw_url).ok();
+            continue;
+        }
+        if lower == CHECKSUMS_SIG_FILE.to_ascii_lowercase() {
+            verification.signature = validate_github_url(raw_url).ok();
             continue;
         }
 
@@ -457,7 +488,52 @@ fn select_release_asset(
         "nsis" | "installed" => nsis.or(msi).or(portable),
         _ => portable.or(nsis).or(msi),
     };
-    (chosen, checksums_url)
+    (chosen, verification)
+}
+
+fn decode_base64_text(raw: &str, what: &str) -> Result<String, String> {
+    let bytes = BASE64
+        .decode(raw.trim())
+        .map_err(|_| format!("{what}格式无效"))?;
+    String::from_utf8(bytes).map_err(|_| format!("{what}格式无效"))
+}
+
+/// Verify that SHA256SUMS.txt was signed by the release key for exactly this
+/// version. Returns the verified checksum text.
+fn verify_signed_checksums(
+    public_key_b64: &str,
+    checksums: &[u8],
+    signature_b64: &[u8],
+    expected_version: &str,
+) -> Result<String, String> {
+    let public_key = PublicKey::decode(&decode_base64_text(public_key_b64, "更新公钥")?)
+        .map_err(|_| "更新公钥无效".to_owned())?;
+    let signature_raw =
+        std::str::from_utf8(signature_b64).map_err(|_| "更新签名格式无效".to_owned())?;
+    let signature = Signature::decode(&decode_base64_text(signature_raw, "更新签名")?)
+        .map_err(|_| "更新签名格式无效".to_owned())?;
+    public_key
+        .verify(checksums, &signature, false)
+        .map_err(|_| "更新签名校验失败，已拒绝安装".to_owned())?;
+
+    let mut file = None;
+    let mut version = None;
+    for field in signature.trusted_comment().split('\t') {
+        if let Some((key, value)) = field.split_once(':') {
+            match key.trim() {
+                "file" => file = Some(value.trim()),
+                "version" => version = Some(value.trim()),
+                _ => {}
+            }
+        }
+    }
+    if !file.is_some_and(|f| f.eq_ignore_ascii_case(CHECKSUMS_FILE)) {
+        return Err("更新签名对应的文件不匹配，已拒绝安装".into());
+    }
+    if version != Some(expected_version) {
+        return Err("更新签名对应的版本不匹配，已拒绝安装".into());
+    }
+    String::from_utf8(checksums.to_vec()).map_err(|_| "SHA256SUMS.txt 编码无效".to_owned())
 }
 
 fn parse_sha256sums(content: &str, file_name: &str) -> Option<String> {
@@ -510,11 +586,11 @@ fn fetch_release_json(api_url: &str) -> Result<Value, String> {
 
 fn download_asset_with_progress(
     url: &str,
-    checksums_url: Option<&str>,
+    verification: &VerificationUrls,
     part_path: &Path,
     final_path: &Path,
     mut on_progress: impl FnMut(u64, u64, u64),
-) -> Result<(String, String), String> {
+) -> Result<DownloadResult, String> {
     let ua = format!("HyperDesk/{CURRENT_VERSION}");
     let mut child = powershell()?
         .args([
@@ -526,7 +602,14 @@ fn download_asset_with_progress(
         .env("UPD_URL", url)
         .env("UPD_PART", part_path)
         .env("UPD_FINAL", final_path)
-        .env("UPD_CHECKSUMS_URL", checksums_url.unwrap_or(""))
+        .env(
+            "UPD_CHECKSUMS_URL",
+            verification.checksums.as_deref().unwrap_or(""),
+        )
+        .env(
+            "UPD_SIG_URL",
+            verification.signature.as_deref().unwrap_or(""),
+        )
         .env("UPD_UA", &ua)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -534,7 +617,8 @@ fn download_asset_with_progress(
         .map_err(|e| format!("启动更新包下载失败：{e}"))?;
 
     let mut sha256 = String::new();
-    let mut checksums_text = String::new();
+    let mut checksums_b64 = String::new();
+    let mut signature_b64 = String::new();
 
     if let Some(stdout) = child.stdout.take() {
         let reader = BufReader::new(stdout);
@@ -542,7 +626,8 @@ fn download_asset_with_progress(
             if let Ok(val) = serde_json::from_str::<Value>(&line) {
                 if val["done"].as_bool() == Some(true) {
                     sha256 = val["sha256"].as_str().unwrap_or("").to_ascii_lowercase();
-                    checksums_text = val["checksumsText"].as_str().unwrap_or("").to_owned();
+                    checksums_b64 = val["checksums"].as_str().unwrap_or("").to_owned();
+                    signature_b64 = val["signature"].as_str().unwrap_or("").to_owned();
                 } else {
                     let downloaded = val["downloaded"].as_u64().unwrap_or(0);
                     let total = val["total"].as_u64().unwrap_or(0);
@@ -570,8 +655,40 @@ fn download_asset_with_progress(
     if sha256.len() != 64 {
         return Err("未能计算更新包的 SHA-256 校验值".into());
     }
+    let checksums = BASE64
+        .decode(checksums_b64.trim())
+        .map_err(|_| "未能读取 SHA256SUMS.txt".to_owned())?;
+    let signature = BASE64
+        .decode(signature_b64.trim())
+        .map_err(|_| "未能读取更新签名".to_owned())?;
+    if checksums.is_empty() || signature.is_empty() {
+        return Err("更新签名校验文件为空，已拒绝安装".into());
+    }
 
-    Ok((sha256, checksums_text))
+    Ok(DownloadResult {
+        sha256,
+        checksums,
+        signature,
+    })
+}
+
+fn verify_download(
+    download: &DownloadResult,
+    asset_name: &str,
+    version: &str,
+) -> Result<(), String> {
+    let checksums_text = verify_signed_checksums(
+        UPDATE_PUBLIC_KEY,
+        &download.checksums,
+        &download.signature,
+        version,
+    )?;
+    let expected = parse_sha256sums(&checksums_text, asset_name)
+        .ok_or_else(|| "SHA256SUMS.txt 中没有该更新包的校验值，已拒绝安装".to_owned())?;
+    if download.sha256 != expected {
+        return Err("更新包 SHA-256 校验失败，已删除文件以保障安全".into());
+    }
+    Ok(())
 }
 
 pub fn check_update(manager: &UpdateManager) -> Reply {
@@ -623,7 +740,7 @@ pub fn check_update(manager: &UpdateManager) -> Reply {
 
     let empty_assets = Vec::new();
     let assets = body["assets"].as_array().unwrap_or(&empty_assets);
-    let (selected, checksums_url) = select_release_asset(assets, install_kind);
+    let (selected, verification) = select_release_asset(assets, install_kind);
 
     let (asset_name, asset_kind, asset_size) = match &selected {
         Some(a) => (a.name.clone(), a.kind.clone(), a.size),
@@ -635,7 +752,7 @@ pub fn check_update(manager: &UpdateManager) -> Reply {
             selected.map(|asset| UpdatePlan {
                 latest_version: latest_version.clone(),
                 asset,
-                checksums_url,
+                verification,
             })
         } else {
             None
@@ -683,6 +800,12 @@ pub fn install_update(app: AppHandle, manager: &UpdateManager) -> Reply {
         manager: manager.clone(),
     };
 
+    if plan.verification.checksums.is_none() || plan.verification.signature.is_none() {
+        return Err(
+            "该版本未提供签名校验文件，无法自动安装，请点击「在 GitHub 查看」手动下载".into(),
+        );
+    }
+
     let temp_dir = std::env::temp_dir()
         .join("HyperDesk-update")
         .join(&plan.latest_version);
@@ -692,9 +815,9 @@ pub fn install_update(app: AppHandle, manager: &UpdateManager) -> Reply {
     let part_path = temp_dir.join(format!("{}.part", plan.asset.name));
 
     let app_progress = app.clone();
-    let (actual_sha256, checksums_text) = download_asset_with_progress(
+    let download = download_asset_with_progress(
         &plan.asset.url,
-        plan.checksums_url.as_deref(),
+        &plan.verification,
         &part_path,
         &final_path,
         |downloaded, total, speed| {
@@ -727,11 +850,9 @@ pub fn install_update(app: AppHandle, manager: &UpdateManager) -> Reply {
         }),
     );
 
-    if let Some(expected_sha256) = parse_sha256sums(&checksums_text, &plan.asset.name) {
-        if actual_sha256 != expected_sha256 {
-            let _ = fs::remove_file(&final_path);
-            return Err("更新包 SHA-256 校验失败，已删除文件以保障安全".into());
-        }
+    if let Err(error) = verify_download(&download, &plan.asset.name, &plan.latest_version) {
+        let _ = fs::remove_file(&final_path);
+        return Err(error);
     }
 
     let _ = app.emit(
@@ -868,11 +989,23 @@ mod tests {
                 "browser_download_url": "https://github.com/seansongx/hyper-desk/releases/download/v0.2.0/SHA256SUMS.txt",
                 "size": 400
             }),
+            json!({
+                "name": "SHA256SUMS.txt.sig",
+                "browser_download_url": "https://github.com/seansongx/hyper-desk/releases/download/v0.2.0/SHA256SUMS.txt.sig",
+                "size": 500
+            }),
         ];
 
-        let (portable_asset, checksums) = select_release_asset(&assets, "portable");
+        let (portable_asset, verification) = select_release_asset(&assets, "portable");
         assert_eq!(portable_asset.unwrap().kind, "portable");
-        assert!(checksums.is_some());
+        assert!(verification.checksums.unwrap().ends_with("/SHA256SUMS.txt"));
+        assert!(verification
+            .signature
+            .unwrap()
+            .ends_with("/SHA256SUMS.txt.sig"));
+
+        let (_, unsigned) = select_release_asset(&assets[..4], "portable");
+        assert!(unsigned.signature.is_none());
 
         let (nsis_asset, _) = select_release_asset(&assets, "nsis");
         assert_eq!(nsis_asset.unwrap().kind, "nsis");
@@ -896,12 +1029,72 @@ mod tests {
         assert_eq!(parse_sha256sums(sample, "missing.msi"), None);
     }
 
+    // SHA256SUMS.txt for the test payload, signed with the release key via
+    // `tauri signer sign --app-version 9.9.9`.
+    const FIXTURE_CHECKSUMS: &str =
+        "ada545ade834d92c6103a8c7b4aff1d109e96596b57dad826c95a2819e8c15d6  test.exe\n";
+    const FIXTURE_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSV1NtT0hxRnFZT0xnSnlOUVgwVUU5cWhEQWJLR0NrNVBISUhOd0JXRTEyNXp5cTAyQitPMXdlNm04TEVnQzI0MlpGYW94RVozWkY0UnMrVG41WC9LdGhYYUtJZXkveGdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzU0NzQ4CWZpbGU6U0hBMjU2U1VNUy50eHQJdmVyc2lvbjo5LjkuOQpXWFZlMUw2QlhqclJFcFhkQnJTVUc5YVROOUllK0k5NmRXOUo2c25XM3J0TVZiWWg3T0RsTWM3ZTFmekdLQ2MvQThycnpzcFR1VTh6NmE1emYxUzFCQT09Cg==";
+
+    #[test]
+    fn signed_checksums_verification() {
+        let ok = verify_signed_checksums(
+            UPDATE_PUBLIC_KEY,
+            FIXTURE_CHECKSUMS.as_bytes(),
+            FIXTURE_SIGNATURE.as_bytes(),
+            "9.9.9",
+        )
+        .unwrap();
+        assert_eq!(ok, FIXTURE_CHECKSUMS);
+
+        // Replaying an older signed manifest for another version is rejected.
+        assert!(verify_signed_checksums(
+            UPDATE_PUBLIC_KEY,
+            FIXTURE_CHECKSUMS.as_bytes(),
+            FIXTURE_SIGNATURE.as_bytes(),
+            "9.9.10",
+        )
+        .is_err());
+
+        // Any change to the checksum list breaks the signature.
+        let tampered = FIXTURE_CHECKSUMS.replace("ada5", "bda5");
+        assert!(verify_signed_checksums(
+            UPDATE_PUBLIC_KEY,
+            tampered.as_bytes(),
+            FIXTURE_SIGNATURE.as_bytes(),
+            "9.9.9",
+        )
+        .is_err());
+
+        assert!(verify_signed_checksums(
+            UPDATE_PUBLIC_KEY,
+            FIXTURE_CHECKSUMS.as_bytes(),
+            b"not-a-signature",
+            "9.9.9",
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn download_without_matching_checksum_is_rejected() {
+        let download = DownloadResult {
+            sha256: "ada545ade834d92c6103a8c7b4aff1d109e96596b57dad826c95a2819e8c15d6".into(),
+            checksums: FIXTURE_CHECKSUMS.as_bytes().to_vec(),
+            signature: FIXTURE_SIGNATURE.as_bytes().to_vec(),
+        };
+        assert!(verify_download(&download, "test.exe", "9.9.9").is_ok());
+        assert!(verify_download(&download, "other.exe", "9.9.9").is_err());
+        let wrong_hash = DownloadResult {
+            sha256: "0".repeat(64),
+            ..download
+        };
+        assert!(verify_download(&wrong_hash, "test.exe", "9.9.9").is_err());
+    }
+
     #[test]
     fn check_and_download_from_local_http() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let payload = b"hyperdesk-update-test-payload";
-        let payload_sha256 = "b71d7310025a373a86b3765c4c7b1bc0cb0d8b216f49e8a92d917e6499e2d2e5";
         let release_json = json!({
             "tag_name": "v9.9.9",
             "name": "HyperDesk v9.9.9",
@@ -912,23 +1105,23 @@ mod tests {
         })
         .to_string();
 
-        // Compute exact SHA-256 of payload via PowerShell Get-FileHash expectation: we just verify roundtrip format.
         let handle = thread::spawn(move || {
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut buf = [0u8; 1024];
                 let n = stream.read(&mut buf).unwrap();
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let first_line = req.lines().next().unwrap_or("");
-                if first_line.contains("/latest") {
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        release_json.len(),
-                        release_json
-                    );
-                    stream.write_all(resp.as_bytes()).unwrap();
+                let text_body = if first_line.contains("/latest") {
+                    Some(release_json.as_str())
+                } else if first_line.contains("/checksums.sig") {
+                    Some(FIXTURE_SIGNATURE)
                 } else if first_line.contains("/checksums") {
-                    let body = format!("{payload_sha256}  test.exe\n");
+                    Some(FIXTURE_CHECKSUMS)
+                } else {
+                    None
+                };
+                if let Some(body) = text_body {
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         body.len(),
@@ -957,20 +1150,33 @@ mod tests {
         let part = temp_dir.join("test.exe.part");
         let final_file = temp_dir.join("test.exe");
 
-        let (actual_hash, checksums_text) = download_asset_with_progress(
+        let download = download_asset_with_progress(
             &format!("http://{addr}/asset"),
-            Some(&format!("http://{addr}/checksums")),
+            &VerificationUrls {
+                checksums: Some(format!("http://{addr}/checksums")),
+                signature: Some(format!("http://{addr}/checksums.sig")),
+            },
             &part,
             &final_file,
             |_, _, _| {},
         )
         .unwrap();
 
-        assert_eq!(actual_hash.len(), 64);
-        assert!(parse_sha256sums(&checksums_text, "test.exe").is_some());
+        assert_eq!(download.checksums, FIXTURE_CHECKSUMS.as_bytes());
+        verify_download(&download, "test.exe", "9.9.9").unwrap();
         assert_eq!(fs::read(&final_file).unwrap(), payload);
 
         let _ = fs::remove_dir_all(&temp_dir);
         handle.join().unwrap();
+
+        // Without signature URLs the download is refused before fetching anything.
+        assert!(download_asset_with_progress(
+            "http://127.0.0.1:9/asset",
+            &VerificationUrls::default(),
+            &part,
+            &final_file,
+            |_, _, _| {},
+        )
+        .is_err());
     }
 }
