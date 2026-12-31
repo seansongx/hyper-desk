@@ -20,10 +20,55 @@
 
 function Any($x) { $x -in @('','*','Any') }
 
+function Get-NormalizedDhcpRemote([string]$remote) {
+    if ([string]::IsNullOrWhiteSpace($remote)) { return '' }
+    $r=$remote.Trim()
+    if ($r -in @('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','255.255.255.255/32')) {
+        return $r
+    }
+    if ($r -notmatch '^(\d{1,3}\.){3}\d{1,3}(/32)?$') { return '' }
+    $ip=$r.Split('/')[0]
+    $octets=$ip.Split('.')
+    foreach ($o in $octets) {
+        if ([int]$o -gt 255) { return '' }
+    }
+    if ($ip -match '^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|255\.255\.255\.255$)') {
+        return "$ip/32"
+    }
+    return ''
+}
+
+function Get-DesiredDhcpSpecs {
+    @(
+        @{ direction='Outbound'; remote='255.255.255.255/32' }
+        @{ direction='Outbound'; remote='10.0.0.0/8' }
+        @{ direction='Outbound'; remote='172.16.0.0/12' }
+        @{ direction='Outbound'; remote='192.168.0.0/16' }
+        @{ direction='Inbound';  remote='10.0.0.0/8' }
+        @{ direction='Inbound';  remote='172.16.0.0/12' }
+        @{ direction='Inbound';  remote='192.168.0.0/16' }
+    )
+}
+
+function Get-MissingDhcpSpecs($s) {
+    if ($null -eq $s.nic) { return @() }
+    $existing=@{}
+    foreach ($d in @($s.dhcp)) {
+        $existing["$($d.direction)/$($d.remote)"]=$true
+    }
+    $missing=@()
+    foreach ($item in (Get-DesiredDhcpSpecs)) {
+        if (!$existing.ContainsKey("$($item.direction)/$($item.remote)")) {
+            $missing+=$item
+        }
+    }
+    return @($missing)
+}
+
 function Inspect($id) {
     $all=@(Read-Network $id)
     $views=@($all | ForEach-Object { $_.view })
-    $v=[ordered]@{adapters=$views; status='check'; endpoints=@(); dhcp=$false; dhcpCount=0; reason='需要恰好一块已连接的网卡'}
+    $v=[ordered]@{adapters=$views; status='check'; endpoints=@(); dhcp=$false; dhcpComplete=$false; dhcpCount=0; reason='需要恰好一块已连接的网卡'}
     $s=@{view=$v; proxy=@(); dhcp=@(); all=@(); nic=$null; base=0}
     $active=@($all | Where-Object { $_.view.connected })
     if ($active.Count -ne 1) { return $s }
@@ -55,15 +100,18 @@ function Inspect($id) {
             $s.base=[Math]::Max($s.base,$r.weight)
             continue
         }
-        if ($r.action -ne 'Allow' -or $r.remote -notmatch '^(\d{1,3}\.){3}\d{1,3}(/32)?$') { return $s }
+        if ($r.action -ne 'Allow') { return $s }
         $lowest=[Math]::Min($lowest,$r.weight)
-        $ip=$r.remote.Split('/')[0]
-        if ($r.protocol -in @('UDP','17') -and $r.lp -eq '68' -and $r.port -eq '67' -and
-            $ip -match '^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|255\.255\.255\.255$)') {
+        $dhcpRemote=if ($r.protocol -in @('UDP','17') -and $r.lp -eq '68' -and $r.port -eq '67') {
+            Get-NormalizedDhcpRemote $r.remote
+        } else { '' }
+        if ($dhcpRemote) {
             $dhcp++
-            $s.dhcp += @{ direction=$r.direction; ip=$ip }
+            $s.dhcp += @{ direction=$r.direction; remote=$dhcpRemote }
             continue
         }
+        if ($r.remote -notmatch '^(\d{1,3}\.){3}\d{1,3}(/32)?$') { return $s }
+        $ip=$r.remote.Split('/')[0]
         if ($r.direction -ne 'Outbound' -or !$r.stateful -or !(Any $r.lp)) { return $s }
         if (Any $r.port) { $ep=$ip }
         elseif ($r.port -match '^[1-9]\d{0,4}$' -and [int]$r.port -le 65535) { $ep=$ip+':'+$r.port }
@@ -75,6 +123,7 @@ function Inspect($id) {
         $s.proxy += $a.rules[$i]
     }
     $v.dhcp=($dhcp -gt 0)
+    $v.dhcpComplete=(@(Get-MissingDhcpSpecs $s).Count -eq 0)
     $v.dhcpCount=$dhcp
     if ($deny.Count -eq 0 -and $modes.Count -eq 0 -and $dhcp -gt 0) {
         $v.status='open'
@@ -119,20 +168,6 @@ function Format-Targets($targets) {
     @($list | Sort-Object { $_.ep })
 }
 
-function Get-SwitchDhcpIp([string]$switchName) {
-    if ([string]::IsNullOrWhiteSpace($switchName)) { return '' }
-    if ($null -eq (Get-Command Get-NetIPAddress -ErrorAction SilentlyContinue)) { return '' }
-    try {
-        $alias="vEthernet ($switchName)"
-        $addrs=@(Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction Stop)
-        foreach ($a in $addrs) {
-            $ip=[string]$a.IPAddress
-            if ($ip -match '^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)') { return $ip }
-        }
-    } catch {}
-    return ''
-}
-
 function Parse-AclPayload($payload) {
     $allowDhcp=$false
     $rawTargets=$payload
@@ -151,27 +186,6 @@ function Parse-AclPayload($payload) {
         items=@(Format-Targets $rawTargets)
         allowDhcp=$allowDhcp
     }
-}
-
-function Get-MissingDhcpSpecs($s) {
-    if ($null -eq $s.nic) { return @() }
-    $desired=@(@{ direction='Outbound'; ip='255.255.255.255'; remote='255.255.255.255/32' })
-    $gw=Get-SwitchDhcpIp ([string]$s.nic.SwitchName)
-    if ($gw) {
-        $desired+=@{ direction='Outbound'; ip=$gw; remote="$gw/32" }
-        $desired+=@{ direction='Inbound'; ip=$gw; remote="$gw/32" }
-    }
-    $existing=@{}
-    foreach ($d in @($s.dhcp)) {
-        $existing["$($d.direction)/$($d.ip)"]=$true
-    }
-    $missing=@()
-    foreach ($item in $desired) {
-        if (!$existing.ContainsKey("$($item.direction)/$($item.ip)")) {
-            $missing+=$item
-        }
-    }
-    return @($missing)
 }
 
 function Change($id,$payload,$expected) {

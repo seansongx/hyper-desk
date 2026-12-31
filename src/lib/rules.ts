@@ -19,6 +19,21 @@ export const isValidPort = (port: string) =>
 
 const anyField = (value: string) => /^(any|\*|)$/i.test(value);
 
+const DHCP_PRIVATE_CIDRS = new Set([
+  "10.0.0.0/8",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+]);
+
+function isDhcpRemote(remote: string) {
+  if (DHCP_PRIVATE_CIDRS.has(remote)) return true;
+  const ip = remote.replace(/\/32$/, "");
+  return (
+    isValidIpv4(ip) &&
+    /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|255\.255\.255\.255$)/.test(ip)
+  );
+}
+
 // Presentation only. Preserve all rules in the original backend snapshot.
 export function defaultRulesFor({ rules }: Adapter) {
   const denies = rules.filter(
@@ -50,16 +65,12 @@ export function defaultRulesFor({ rules }: Adapter) {
               p.remote === r.remote)),
       );
     }
-    const ip = r.remote.replace(/\/32$/, "");
     return (
       r.action === "Allow" &&
       /^(UDP|17)$/i.test(r.protocol) &&
       r.lp === "68" &&
       r.port === "67" &&
-      isValidIpv4(ip) &&
-      /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|255\.255\.255\.255$)/.test(
-        ip,
-      ) &&
+      isDhcpRemote(r.remote) &&
       !denies.some((p) => p.direction === r.direction && p.weight >= r.weight)
     );
   });

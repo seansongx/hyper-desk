@@ -100,18 +100,36 @@ $cp=Run-Guard preview_clear $id @() ''
 $null=Run-Guard clear $id @() $cp.hash
 Assert-State open
 if ($rules.Count -ne 0) { throw 'clear from check incomplete' }
-# Auto-add minimal DHCP allow rules when allowDhcp=$true
+# Auto-add RFC1918 + broadcast DHCP allow rules when allowDhcp=$true
 $dhcpPayload=@{ targets=@(@{ip='1.1.1.5';port=443}); allowDhcp=$true }
 $dp=Run-Guard preview $id $dhcpPayload ''
 $null=Run-Guard apply $id $dhcpPayload $dp.hash
 $dv=(Inspect $id).view
-if ($dv.status -ne 'protected' -or !$dv.dhcp -or $dv.dhcpCount -ne 3 -or $rules.Count -ne 7) {
-    throw "auto dhcp failed: $($rules.Count) dhcp=$($dv.dhcpCount)"
+if ($dv.status -ne 'protected' -or !$dv.dhcp -or !$dv.dhcpComplete -or $dv.dhcpCount -ne 7 -or $rules.Count -ne 11) {
+    throw "auto dhcp failed: $($rules.Count) dhcp=$($dv.dhcpCount) complete=$($dv.dhcpComplete)"
 }
-# Applying again with same targets and existing DHCP is rejected as unchanged
+# Applying again with same targets and complete DHCP is rejected as unchanged
 $unchangedFailed=$false
 try { $null=Run-Guard preview $id $dhcpPayload '' } catch { $unchangedFailed=$true }
 if (!$unchangedFailed) { throw 'should reject unchanged targets + dhcp' }
+# Legacy single-IP DHCP rules keep protected status, report dhcpComplete=$false, and can be upgraded in-place
+$cp=Run-Guard preview_clear $id @() ''
+$null=Run-Guard clear $id @() $cp.hash
+Add-VMNetworkAdapterExtendedAcl $nic Outbound Allow '172.22.224.1/32' UDP 67 51
+$rules[-1].LocalPort='68'
+Add-VMNetworkAdapterExtendedAcl $nic Inbound Allow '172.22.224.1/32' UDP 67 52
+$rules[-1].LocalPort='68'
+Set-Nodes @(@{ip='1.1.1.5';port=443})
+$legacyView=(Inspect $id).view
+if ($legacyView.status -ne 'protected' -or !$legacyView.dhcp -or $legacyView.dhcpComplete) {
+    throw 'legacy dhcp should be protected with dhcpComplete=$false'
+}
+$dpUpgrade=Run-Guard preview $id $dhcpPayload ''
+$null=Run-Guard apply $id $dhcpPayload $dpUpgrade.hash
+$upgradedView=(Inspect $id).view
+if ($upgradedView.status -ne 'protected' -or !$upgradedView.dhcp -or !$upgradedView.dhcpComplete -or $upgradedView.dhcpCount -ne 9) {
+    throw "legacy dhcp upgrade failed: count=$($upgradedView.dhcpCount) complete=$($upgradedView.dhcpComplete)"
+}
 # Adding DHCP to an already-protected VM without DHCP succeeds with same targets
 $cp=Run-Guard preview_clear $id @() ''
 $null=Run-Guard clear $id @() $cp.hash
@@ -120,9 +138,16 @@ if ((Inspect $id).view.dhcp) { throw 'should not have dhcp yet' }
 $dp2=Run-Guard preview $id $dhcpPayload ''
 $null=Run-Guard apply $id $dhcpPayload $dp2.hash
 $dv2=(Inspect $id).view
-if ($dv2.status -ne 'protected' -or !$dv2.dhcp -or $dv2.dhcpCount -ne 3) {
+if ($dv2.status -ne 'protected' -or !$dv2.dhcp -or !$dv2.dhcpComplete -or $dv2.dhcpCount -ne 7) {
     throw 'failed adding dhcp to existing protected vm'
 }
+# Non-private CIDR on DHCP port is still rejected as check
+Add-VMNetworkAdapterExtendedAcl $nic Outbound Allow '8.8.8.0/24' UDP 67 600
+$rules[-1].LocalPort='68'
+Assert-State check
+$cp=Run-Guard preview_clear $id @() ''
+$null=Run-Guard clear $id @() $cp.hash
+Assert-State open
 'All simulated ACL checks passed.'
 
 # --- VM lifecycle simulation ---

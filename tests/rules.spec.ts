@@ -40,6 +40,15 @@ test("verified defaults can be revealed without hiding conflicting rules", async
               port: "67",
               remote: "10.0.0.1",
             },
+            {
+              ...deny,
+              weight: 501,
+              action: "Allow",
+              protocol: "UDP",
+              lp: "68",
+              port: "67",
+              remote: "172.16.0.0/12",
+            },
           ];
           if (id !== "blocked")
             for (const protocol of ["TCP", "UDP"])
@@ -83,10 +92,12 @@ test("verified defaults can be revealed without hiding conflicting rules", async
   let rows = dialog.locator("tbody tr");
   await expect(rows).toHaveCount(2);
   await expect(dialog.getByText("10.0.0.1")).toHaveCount(0);
-  await dialog.getByText("显示默认规则（3）").click();
-  await expect(rows).toHaveCount(5);
+  await expect(dialog.getByText("172.16.0.0/12")).toHaveCount(0);
+  await dialog.getByText("显示默认规则（4）").click();
+  await expect(rows).toHaveCount(6);
   await expect(dialog.getByText("10.0.0.1")).toBeVisible();
-  await dialog.getByText("收起默认规则（3）").click();
+  await expect(dialog.getByText("172.16.0.0/12")).toBeVisible();
+  await dialog.getByText("收起默认规则（4）").click();
   await expect(rows).toHaveCount(2);
   await dialog.getByRole("button", { name: "关闭" }).click();
 
@@ -114,7 +125,7 @@ test("verified defaults can be revealed without hiding conflicting rules", async
   await expect(dialog.getByText("8.8.8.8")).toBeVisible();
   await expect(dialog.getByText("192.0.2.0/24")).toBeVisible();
   await expect(dialog.getByText("10.0.0.2")).toBeVisible();
-  await dialog.getByText("显示默认规则（2）").click();
-  await expect(rows).toHaveCount(8);
+  await dialog.getByText("显示默认规则（3）").click();
+  await expect(rows).toHaveCount(9);
   await expect(dialog.getByRole("button", { name: "完全开放" })).toBeEnabled();
 });

@@ -730,46 +730,26 @@ export async function mock(cmd: string, args: Record<string, unknown>) {
   const endpoints = vm.endpoints;
   const dhcpRules = vm.dhcp
     ? [
-        {
-          protocol: "UDP",
-          action: "Allow",
-          direction: "Outbound",
-          stateful: false,
-          weight: 51,
-          remote: "255.255.255.255/32",
-          port: "67",
-          local: "Any",
-          lp: "68",
-          timeout: 0,
-          isolation: 0,
-        },
-        {
-          protocol: "UDP",
-          action: "Allow",
-          direction: "Outbound",
-          stateful: false,
-          weight: 52,
-          remote: "172.22.224.1/32",
-          port: "67",
-          local: "Any",
-          lp: "68",
-          timeout: 0,
-          isolation: 0,
-        },
-        {
-          protocol: "UDP",
-          action: "Allow",
-          direction: "Inbound",
-          stateful: false,
-          weight: 53,
-          remote: "172.22.224.1/32",
-          port: "67",
-          local: "Any",
-          lp: "68",
-          timeout: 0,
-          isolation: 0,
-        },
-      ]
+        { direction: "Outbound", remote: "255.255.255.255/32", weight: 51 },
+        { direction: "Outbound", remote: "10.0.0.0/8", weight: 52 },
+        { direction: "Outbound", remote: "172.16.0.0/12", weight: 53 },
+        { direction: "Outbound", remote: "192.168.0.0/16", weight: 54 },
+        { direction: "Inbound", remote: "10.0.0.0/8", weight: 55 },
+        { direction: "Inbound", remote: "172.16.0.0/12", weight: 56 },
+        { direction: "Inbound", remote: "192.168.0.0/16", weight: 57 },
+      ].map(({ direction, remote, weight }) => ({
+        protocol: "UDP",
+        action: "Allow",
+        direction,
+        stateful: false,
+        weight,
+        remote,
+        port: "67",
+        local: "Any",
+        lp: "68",
+        timeout: 0,
+        isolation: 0,
+      }))
     : [];
   const rules = endpoints.length
     ? [
@@ -808,6 +788,7 @@ export async function mock(cmd: string, args: Record<string, unknown>) {
   const view = {
     endpoints,
     dhcp: vm.dhcp,
+    dhcpComplete: vm.dhcp,
     dhcpCount: dhcpRules.length,
     status: endpoints.length ? "protected" : "open",
     reason: endpoints.length

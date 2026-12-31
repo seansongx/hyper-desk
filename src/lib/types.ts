@@ -42,6 +42,7 @@ export type View = {
   reason: string;
   endpoints: string[];
   dhcp?: boolean;
+  dhcpComplete?: boolean;
   dhcpCount?: number;
   adapters: Adapter[];
 };

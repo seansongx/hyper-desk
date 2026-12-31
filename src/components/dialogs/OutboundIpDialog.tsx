@@ -135,7 +135,8 @@ export function OutboundIpDialog({
     isValidIpv4(ip) && portValid ? (port ? `${ip}:${port}` : ip) : "";
   const canAdd =
     !!candidate && !draft.includes(candidate) && draft.length < 32 && !isCheck;
-  const dhcpMissing = isProtected && !view?.dhcp && allowDhcp;
+  const dhcpMissing =
+    isProtected && !(view?.dhcpComplete ?? view?.dhcp) && allowDhcp;
   const canSubmit =
     draft.length > 0 &&
     !isCheck &&
@@ -348,7 +349,8 @@ export function OutboundIpDialog({
                   }}
                 />
                 <span>
-                  同时放行宿主机 DHCP（仅 UDP 68 ↔ 67，避免重启后无法获取 IP）
+                  同时放行私网 DHCP（仅 UDP 68 ↔ 67，避免重启或换网段后无法获取
+                  IP）
                 </span>
               </label>
 
@@ -376,14 +378,14 @@ export function OutboundIpDialog({
                   <p>
                     {isOpen
                       ? allowDhcp
-                        ? "将启用双向默认拒绝、放行上述 IP，并添加最小 DHCP 规则（仅 UDP 68 ↔ 67 到宿主机网关与广播，不放行 DNS 或直连）。"
+                        ? "将启用双向默认拒绝、放行上述 IP，并添加最小 DHCP 规则（仅 UDP 68 ↔ 67 到私网段与广播，不放行 DNS 或直连）。"
                         : "将启用双向默认拒绝并仅放行上述 IP（保留现有 DHCP 规则），可能中断其他直连、DHCP 与 DNS。"
                       : isBlocked
                         ? allowDhcp
-                          ? "保留默认拒绝，恢复上述 IP 放行并补充最小 DHCP 规则（仅 UDP 68 ↔ 67）。"
+                          ? "保留默认拒绝，恢复上述 IP 放行并补充私网 DHCP 规则（仅 UDP 68 ↔ 67）。"
                           : "保留默认拒绝和 DHCP 规则，恢复上述 IP 放行。"
                         : allowDhcp
-                          ? "先撤销旧规则再写入新列表，并确保放行最小 DHCP 规则（仅 UDP 68 ↔ 67，不放行 DNS 或直连）。"
+                          ? "先撤销旧规则再写入新列表，并确保放行私网 DHCP 规则（仅 UDP 68 ↔ 67，不放行 DNS 或直连）。"
                           : "先撤销旧规则再写入新列表，期间会短暂断网；现有 DHCP 规则保持不变。"}
                   </p>
                   <div className="inline-confirm-actions">
