@@ -9,12 +9,12 @@ test("create, control power, protect shared parent disk, and delete VM", async (
   // 1. Create blank VM with nested virtualization and verify it appears in the VM list
   await page.getByRole("button", { name: "新建虚拟机" }).click();
   await expect(page.getByRole("dialog")).toContainText("新建虚拟机");
-  await page.getByPlaceholder("例如 Claude-Tokyo").fill("Claude-Tokyo");
+  await page.getByPlaceholder("例如 Win11-Lab").fill("Win11-Lab");
   await page.getByLabel(/启用嵌套虚拟化/).check();
   await page.getByRole("button", { name: "创建虚拟机" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
-  const tokyoRow = page.locator("tr", { hasText: "Claude-Tokyo" });
+  const tokyoRow = page.locator("tr", { hasText: "Win11-Lab" });
   await expect(tokyoRow).toBeVisible();
   await expect(tokyoRow).toContainText("已关机");
   await expect(tokyoRow).toContainText("4 vCPU · 8 GB");
@@ -69,18 +69,18 @@ test("create, control power, protect shared parent disk, and delete VM", async (
 
   // 3. Create diff VM from Claude-Seoul's VHDX and verify shared parent badge
   await page.getByRole("button", { name: "新建虚拟机" }).click();
-  await page.getByPlaceholder("例如 Claude-Tokyo").fill("Claude-Diff");
+  await page.getByPlaceholder("例如 Win11-Lab").fill("Win11-Diff");
   await page.getByRole("tab", { name: "基于 VHDX 差分盘" }).click();
   await page
     .getByPlaceholder("输入 .vhdx 完整路径")
     .fill(
-      "D:\\Dev\\VMs\\Claude-Seoul\\Virtual Hard Disks\\Claude-Seoul-OS.vhdx",
+      "D:\\Dev\\VMs\\Win11-Dev\\Virtual Hard Disks\\Win11-Dev-OS.vhdx",
     );
   await page.getByRole("button", { name: "创建虚拟机" }).click();
-  await expect(page.locator("tr", { hasText: "Claude-Diff" })).toBeVisible();
+  await expect(page.locator("tr", { hasText: "Win11-Diff" })).toBeVisible();
 
   await page
-    .locator("tr", { hasText: "Claude-Seoul" })
+    .locator("tr", { hasText: "Win11-Dev" })
     .getByRole("button", { name: "更多" })
     .click();
   await page.getByRole("menuitem", { name: "删除" }).click();
@@ -93,7 +93,7 @@ test("create, control power, protect shared parent disk, and delete VM", async (
   const confirmBtn = page.getByRole("button", { name: "确认删除" });
   await expect(confirmBtn).toBeDisabled();
   await page.getByRole("checkbox", { name: /同时删除关联的虚拟硬盘/ }).check();
-  await page.getByPlaceholder("Claude-Tokyo").fill("Claude-Tokyo");
+  await page.getByPlaceholder("Win11-Lab").fill("Win11-Lab");
   await expect(confirmBtn).toBeEnabled();
   await confirmBtn.click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -107,7 +107,7 @@ test("operating on one VM only locks that row while other VMs remain interactive
     const vms = [
       {
         id: "vm-1",
-        name: "Claude-Seoul",
+        name: "Win11-Dev",
         state: "Running",
         switches: ["Default Switch"],
         cpu: 4,
@@ -116,7 +116,7 @@ test("operating on one VM only locks that row while other VMs remain interactive
       },
       {
         id: "vm-2",
-        name: "REA",
+        name: "Ubuntu-Lab",
         state: "Off",
         switches: ["Default Switch"],
         cpu: 4,
@@ -160,8 +160,8 @@ test("operating on one VM only locks that row while other VMs remain interactive
   });
 
   await page.goto("/");
-  const seoulRow = page.locator("tr", { hasText: "Claude-Seoul" });
-  const reaRow = page.locator("tr", { hasText: "REA" });
+  const seoulRow = page.locator("tr", { hasText: "Win11-Dev" });
+  const reaRow = page.locator("tr", { hasText: "Ubuntu-Lab" });
   await expect(seoulRow).toContainText("运行中");
 
   // Trigger shutdown on Claude-Seoul

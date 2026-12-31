@@ -54,6 +54,7 @@ export function OutboundIpDialog({
   const [draft, setDraft] = useState<string[]>([]);
   const [ip, setIp] = useState("");
   const [port, setPort] = useState("");
+  const [allowDhcp, setAllowDhcp] = useState(true);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [confirmMode, setConfirmMode] = useState<ConfirmMode>("");
@@ -95,6 +96,7 @@ export function OutboundIpDialog({
         if (cancelled) return;
         setView(next);
         setDraft(next.endpoints);
+        setAllowDhcp(next.status === "protected" ? Boolean(next.dhcp) : true);
         onSyncProtection(vm.id, next);
       })
       .catch((e) => {
@@ -133,8 +135,12 @@ export function OutboundIpDialog({
     isValidIpv4(ip) && portValid ? (port ? `${ip}:${port}` : ip) : "";
   const canAdd =
     !!candidate && !draft.includes(candidate) && draft.length < 32 && !isCheck;
+  const dhcpMissing = isProtected && !view?.dhcp && allowDhcp;
   const canSubmit =
-    draft.length > 0 && !isCheck && (!isProtected || !sameAsCurrent) && !busy;
+    draft.length > 0 &&
+    !isCheck &&
+    (!isProtected || !sameAsCurrent || dhcpMissing) &&
+    !busy;
 
   function updateDraft(next: string[]) {
     setDraft(next);
@@ -164,7 +170,7 @@ export function OutboundIpDialog({
     );
     try {
       if (action === "preview") {
-        const next = await api.previewAcl(vm.id, sortedDraft);
+        const next = await api.previewAcl(vm.id, sortedDraft, allowDhcp);
         if (JSON.stringify(next) !== JSON.stringify(view)) resetResults();
         setView(next);
         setConfirmMode("apply");
@@ -184,9 +190,10 @@ export function OutboundIpDialog({
       } else if (action === "apply") {
         setConfirmMode("");
         resetResults();
-        const res = await api.applyAcl(vm.id, sortedDraft);
+        const res = await api.applyAcl(vm.id, sortedDraft, allowDhcp);
         setView(res.view);
         setDraft(res.view.endpoints);
+        setAllowDhcp(Boolean(res.view.dhcp));
         onSyncProtection(vm.id, res.view);
         setProbes(res.probes);
         setWriteStatus("已回读确认");
@@ -330,6 +337,21 @@ export function OutboundIpDialog({
                 </Button>
               </form>
 
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  checked={allowDhcp}
+                  disabled={!!busy || isCheck}
+                  onChange={(e) => {
+                    setAllowDhcp(e.target.checked);
+                    setConfirmMode("");
+                  }}
+                />
+                <span>
+                  同时放行宿主机 DHCP（仅 UDP 68 ↔ 67，避免重启后无法获取 IP）
+                </span>
+              </label>
+
               {confirmMode === "apply" && (
                 <div
                   className="inline-confirm"
@@ -353,10 +375,16 @@ export function OutboundIpDialog({
                   </div>
                   <p>
                     {isOpen
-                      ? "将启用双向默认拒绝并仅放行上述 IP（保留现有 DHCP 规则），可能中断其他直连与 DNS。"
+                      ? allowDhcp
+                        ? "将启用双向默认拒绝、放行上述 IP，并添加最小 DHCP 规则（仅 UDP 68 ↔ 67 到宿主机网关与广播，不放行 DNS 或直连）。"
+                        : "将启用双向默认拒绝并仅放行上述 IP（保留现有 DHCP 规则），可能中断其他直连、DHCP 与 DNS。"
                       : isBlocked
-                        ? "保留默认拒绝和 DHCP 规则，恢复上述 IP 放行。"
-                        : "先撤销旧规则再写入新列表，期间会短暂断网；现有 DHCP 规则保持不变。"}
+                        ? allowDhcp
+                          ? "保留默认拒绝，恢复上述 IP 放行并补充最小 DHCP 规则（仅 UDP 68 ↔ 67）。"
+                          : "保留默认拒绝和 DHCP 规则，恢复上述 IP 放行。"
+                        : allowDhcp
+                          ? "先撤销旧规则再写入新列表，并确保放行最小 DHCP 规则（仅 UDP 68 ↔ 67，不放行 DNS 或直连）。"
+                          : "先撤销旧规则再写入新列表，期间会短暂断网；现有 DHCP 规则保持不变。"}
                   </p>
                   <div className="inline-confirm-actions">
                     <Button

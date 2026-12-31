@@ -10,7 +10,7 @@ const PLAN_TTL: Duration = Duration::from_secs(120);
 
 #[derive(PartialEq, Eq)]
 pub enum PlanAction {
-    Apply(Vec<(Ipv4Addr, u16)>),
+    Apply(Vec<(Ipv4Addr, u16)>, bool),
     Clear,
 }
 
@@ -68,18 +68,31 @@ mod tests {
         let targets = vec![(Ipv4Addr::new(1, 1, 1, 1), 8388)];
 
         assert!(store
-            .take_matching(id, PlanAction::Apply(targets.clone()))
+            .take_matching(id, PlanAction::Apply(targets.clone(), true))
             .is_err());
 
-        store.store(id, PlanAction::Apply(targets.clone()), "hash-1".into());
+        store.store(
+            id,
+            PlanAction::Apply(targets.clone(), true),
+            "hash-1".into(),
+        );
         assert!(store.take_matching(id, PlanAction::Clear).is_err());
         assert!(store
-            .take_matching(id, PlanAction::Apply(targets.clone()))
+            .take_matching(id, PlanAction::Apply(targets.clone(), false))
+            .is_err());
+        assert!(store
+            .take_matching(id, PlanAction::Apply(targets.clone(), true))
             .is_err());
 
-        store.store(id, PlanAction::Apply(targets.clone()), "hash-2".into());
+        store.store(
+            id,
+            PlanAction::Apply(targets.clone(), true),
+            "hash-2".into(),
+        );
         assert_eq!(
-            store.take_matching(id, PlanAction::Apply(targets)).unwrap(),
+            store
+                .take_matching(id, PlanAction::Apply(targets, true))
+                .unwrap(),
             "hash-2"
         );
     }

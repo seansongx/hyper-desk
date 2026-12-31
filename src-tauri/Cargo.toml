@@ -1,7 +1,10 @@
 [package]
-name="vm-proxy-guard"
+name="hyper-desk"
 version="0.1.0"
 edition="2021"
+description="A modern Windows desktop manager for Hyper-V VMs, ISO images, and host-enforced outbound IP allowlists."
+license="MIT"
+repository="https://github.com/seansongx/hyper-desk"
 [build-dependencies]
 tauri-build= { version = "2", features = [] }
 [dependencies]

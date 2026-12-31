@@ -132,7 +132,7 @@ function Create-VM($spec) {
     $dynamicMemory=if ($nestedVirtualization) { $false } else { [bool]$spec.dynamicMemory }
     $tpmEnabled=if ($generation -ne 2) { $false } elseif ($null -ne $spec.PSObject.Properties['tpmEnabled']) { [bool]$spec.tpmEnabled } else { $true }
 
-    Invoke-WithLock 'Global\VMProxyGuard-Create' '另一台虚拟机正在创建中' {
+    Invoke-WithLock 'Global\HyperDesk-Create' '另一台虚拟机正在创建中' {
         foreach ($existing in @(Get-VM)) {
             if ([string]$existing.Name -ieq $name) { throw '已存在同名虚拟机' }
         }
@@ -239,7 +239,7 @@ function Inspect-Delete($id) {
 }
 
 function Delete-VM($id,$spec) {
-    Invoke-WithLock "Global\VMProxyGuard-$id" '此虚拟机正在执行其他操作' {
+    Invoke-WithLock "Global\HyperDesk-$id" '此虚拟机正在执行其他操作' {
         $vm=Get-VM -Id ([guid]$id)
         if (([string]$spec.confirmName) -cne ([string]$vm.Name)) {
             throw '虚拟机名称不匹配，已取消删除'
@@ -326,7 +326,105 @@ function Open-VmConsole([string]$vmName, [string]$vmId) {
         throw '未找到 Hyper-V 虚拟机连接工具（vmconnect.exe）'
     }
     $safeName=$vmName.Replace('"', '\"')
-    Start-Process -FilePath $exe -ArgumentList ('localhost "' + $safeName + '" -G ' + $vmId) | Out-Null
+    $argStr='localhost "' + $safeName + '" -G ' + $vmId
+
+    # Primary: launch via Task Scheduler so vmconnect.exe runs under svchost.exe,
+    # completely detached from our app's process tree and Job Objects.
+    try {
+        $isAdmin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        $svc=New-Object -ComObject Schedule.Service
+        $svc.Connect()
+        $folder=$svc.GetFolder('\')
+        $def=$svc.NewTask(0)
+        $def.Principal.LogonType=3
+        $def.Principal.RunLevel=if ($isAdmin) { 1 } else { 0 }
+        $def.Settings.Enabled=$true
+        $def.Settings.AllowDemandStart=$true
+        $def.Settings.DisallowStartIfOnBatteries=$false
+        $def.Settings.StopIfGoingOnBatteries=$false
+        $def.Settings.ExecutionTimeLimit='PT0S'
+        $def.Settings.MultipleInstances=0
+        $action=$def.Actions.Create(0)
+        $action.Path=$exe
+        $action.Arguments=$argStr
+        $taskName='HyperDesk-Console-' + [guid]::NewGuid().ToString('N')
+        $reg=$null
+        try {
+            $reg=$folder.RegisterTaskDefinition($taskName,$def,6,$null,$null,3,$null)
+            $null=$reg.Run($null)
+            for ($i=0; $i -lt 15; $i++) {
+                Start-Sleep -Milliseconds 50
+                if ($reg.State -eq 4) { break }
+            }
+            return
+        } finally {
+            try { $folder.DeleteTask($taskName,0) } catch {}
+        }
+    } catch {}
+
+    # Fallback: spawn detached process attempting CREATE_BREAKAWAY_FROM_JOB.
+    try {
+        if ($null -eq [type]::GetType('HyperDesk.DetachedLauncher')) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace HyperDesk {
+    public static class DetachedLauncher {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct STARTUPINFO {
+            public int cb;
+            public string lpReserved;
+            public string lpDesktop;
+            public string lpTitle;
+            public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+            public short wShowWindow, cbReserved2;
+            public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct PROCESS_INFORMATION {
+            public IntPtr hProcess, hThread;
+            public int dwProcessId, dwThreadId;
+        }
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CreateProcess(
+            string lpApplicationName,
+            string lpCommandLine,
+            IntPtr lpProcessAttributes,
+            IntPtr lpThreadAttributes,
+            bool bInheritHandles,
+            uint dwCreationFlags,
+            IntPtr lpEnvironment,
+            string lpCurrentDirectory,
+            ref STARTUPINFO lpStartupInfo,
+            out PROCESS_INFORMATION lpProcessInformation);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+        public static bool Start(string exe, string args) {
+            var si = new STARTUPINFO();
+            si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+            si.dwFlags = 0x00000001; // STARTF_USESHOWWINDOW
+            si.wShowWindow = 1;      // SW_SHOWNORMAL
+            var cmd = "\"" + exe + "\" " + args;
+            PROCESS_INFORMATION pi;
+            uint flags = 0x01000208u; // CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
+            bool ok = CreateProcess(null, cmd, IntPtr.Zero, IntPtr.Zero, false, flags, IntPtr.Zero, null, ref si, out pi);
+            if (!ok) {
+                flags = 0x00000208u; // CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
+                ok = CreateProcess(null, cmd, IntPtr.Zero, IntPtr.Zero, false, flags, IntPtr.Zero, null, ref si, out pi);
+            }
+            if (!ok) return false;
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return true;
+        }
+    }
+}
+'@
+        }
+        if ([HyperDesk.DetachedLauncher]::Start($exe,$argStr)) { return }
+    } catch {}
+
+    Start-Process -FilePath $exe -ArgumentList $argStr | Out-Null
 }
 
 function Connect-VM($id) {
@@ -336,7 +434,7 @@ function Connect-VM($id) {
 }
 
 function Power-VM($id,$spec) {
-    Invoke-WithLock "Global\VMProxyGuard-$id" '此虚拟机正在执行其他操作' {
+    Invoke-WithLock "Global\HyperDesk-$id" '此虚拟机正在执行其他操作' {
         $vm=Get-VM -Id ([guid]$id)
         $action=[string]$spec.action
         switch ($action) {
@@ -358,7 +456,7 @@ function Power-VM($id,$spec) {
 }
 
 function Set-NestedVirt($id,$spec) {
-    Invoke-WithLock "Global\VMProxyGuard-$id" '此虚拟机正在执行其他操作' {
+    Invoke-WithLock "Global\HyperDesk-$id" '此虚拟机正在执行其他操作' {
         $vm=Get-VM -Id ([guid]$id)
         if ([string]$vm.State -ne 'Off') {
             throw '修改嵌套虚拟化前请先关闭虚拟机'
@@ -374,7 +472,7 @@ function Set-NestedVirt($id,$spec) {
 }
 
 function Set-Tpm($id,$spec) {
-    Invoke-WithLock "Global\VMProxyGuard-$id" '此虚拟机正在执行其他操作' {
+    Invoke-WithLock "Global\HyperDesk-$id" '此虚拟机正在执行其他操作' {
         $vm=Get-VM -Id ([guid]$id)
         if ([int]$vm.Generation -ne 2) {
             throw '只有第 2 代虚拟机支持 TPM 2.0'

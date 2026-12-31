@@ -1,7 +1,7 @@
 {
-  "productName": "VM Proxy Guard",
+  "productName": "HyperDesk",
   "version": "0.1.0",
-  "identifier": "com.sean.vmproxyguard",
+  "identifier": "com.seansongx.hyperdesk",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -11,7 +11,7 @@
   "app": {
     "windows": [
       {
-        "title": "VM Proxy Guard",
+        "title": "HyperDesk",
         "width": 1180,
         "height": 800,
         "minWidth": 860,

@@ -23,8 +23,8 @@ function Any($x) { $x -in @('','*','Any') }
 function Inspect($id) {
     $all=@(Read-Network $id)
     $views=@($all | ForEach-Object { $_.view })
-    $v=[ordered]@{adapters=$views; status='check'; endpoints=@(); reason='需要恰好一块已连接的网卡'}
-    $s=@{view=$v; proxy=@(); all=@(); nic=$null; base=0}
+    $v=[ordered]@{adapters=$views; status='check'; endpoints=@(); dhcp=$false; dhcpCount=0; reason='需要恰好一块已连接的网卡'}
+    $s=@{view=$v; proxy=@(); dhcp=@(); all=@(); nic=$null; base=0}
     $active=@($all | Where-Object { $_.view.connected })
     if ($active.Count -ne 1) { return $s }
     $a=$active[0]
@@ -59,7 +59,11 @@ function Inspect($id) {
         $lowest=[Math]::Min($lowest,$r.weight)
         $ip=$r.remote.Split('/')[0]
         if ($r.protocol -in @('UDP','17') -and $r.lp -eq '68' -and $r.port -eq '67' -and
-            $ip -match '^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|255\.255\.255\.255$)') { $dhcp++; continue }
+            $ip -match '^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|255\.255\.255\.255$)') {
+            $dhcp++
+            $s.dhcp += @{ direction=$r.direction; ip=$ip }
+            continue
+        }
         if ($r.direction -ne 'Outbound' -or !$r.stateful -or !(Any $r.lp)) { return $s }
         if (Any $r.port) { $ep=$ip }
         elseif ($r.port -match '^[1-9]\d{0,4}$' -and [int]$r.port -le 65535) { $ep=$ip+':'+$r.port }
@@ -70,6 +74,8 @@ function Inspect($id) {
         $modes[$ep][$mode]=$true
         $s.proxy += $a.rules[$i]
     }
+    $v.dhcp=($dhcp -gt 0)
+    $v.dhcpCount=$dhcp
     if ($deny.Count -eq 0 -and $modes.Count -eq 0 -and $dhcp -gt 0) {
         $v.status='open'
         $v.reason='当前仅有 DHCP 规则，未启用默认拒绝'
@@ -113,15 +119,75 @@ function Format-Targets($targets) {
     @($list | Sort-Object { $_.ep })
 }
 
-function Change($id,$targets,$expected) {
+function Get-SwitchDhcpIp([string]$switchName) {
+    if ([string]::IsNullOrWhiteSpace($switchName)) { return '' }
+    if ($null -eq (Get-Command Get-NetIPAddress -ErrorAction SilentlyContinue)) { return '' }
+    try {
+        $alias="vEthernet ($switchName)"
+        $addrs=@(Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction Stop)
+        foreach ($a in $addrs) {
+            $ip=[string]$a.IPAddress
+            if ($ip -match '^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)') { return $ip }
+        }
+    } catch {}
+    return ''
+}
+
+function Parse-AclPayload($payload) {
+    $allowDhcp=$false
+    $rawTargets=$payload
+    if ($payload -is [System.Collections.IDictionary] -and $payload.Contains('targets')) {
+        $rawTargets=$payload['targets']
+        if ($payload.Contains('allowDhcp')) {
+            $allowDhcp=[bool]$payload['allowDhcp']
+        }
+    } elseif ($null -ne $payload -and $payload -isnot [array] -and $null -ne $payload.PSObject.Properties['targets']) {
+        $rawTargets=$payload.targets
+        if ($null -ne $payload.PSObject.Properties['allowDhcp']) {
+            $allowDhcp=[bool]$payload.allowDhcp
+        }
+    }
+    return @{
+        items=@(Format-Targets $rawTargets)
+        allowDhcp=$allowDhcp
+    }
+}
+
+function Get-MissingDhcpSpecs($s) {
+    if ($null -eq $s.nic) { return @() }
+    $desired=@(@{ direction='Outbound'; ip='255.255.255.255'; remote='255.255.255.255/32' })
+    $gw=Get-SwitchDhcpIp ([string]$s.nic.SwitchName)
+    if ($gw) {
+        $desired+=@{ direction='Outbound'; ip=$gw; remote="$gw/32" }
+        $desired+=@{ direction='Inbound'; ip=$gw; remote="$gw/32" }
+    }
+    $existing=@{}
+    foreach ($d in @($s.dhcp)) {
+        $existing["$($d.direction)/$($d.ip)"]=$true
+    }
+    $missing=@()
+    foreach ($item in $desired) {
+        if (!$existing.ContainsKey("$($item.direction)/$($item.ip)")) {
+            $missing+=$item
+        }
+    }
+    return @($missing)
+}
+
+function Change($id,$payload,$expected) {
     $s=Inspect $id
     if ((Fingerprint $s) -ne $expected -or $s.view.status -eq 'check') { throw '配置已变化，请刷新后重新预览' }
     $nic=$s.nic
-    $items=@(Format-Targets $targets)
+    $parsed=Parse-AclPayload $payload
+    $items=@($parsed.items)
+    $allowDhcp=[bool]$parsed.allowDhcp
     if (!$items.Count) { throw '请至少添加一个代理节点' }
     $want=@($items | ForEach-Object { $_.ep })
     if ((@($want | Select-Object -Unique)).Count -ne $want.Count) { throw '存在重复的代理节点' }
-    if ($s.view.status -eq 'protected' -and ($want -join ',') -eq ($s.view.endpoints -join ',')) { throw '目标节点列表与当前白名单一致' }
+    $missingDhcp=@(if ($allowDhcp) { Get-MissingDhcpSpecs $s })
+    if ($s.view.status -eq 'protected' -and ($want -join ',') -eq ($s.view.endpoints -join ',') -and !$missingDhcp.Count) {
+        throw '目标节点列表与当前白名单一致'
+    }
     $created=@()
     $old=@($s.proxy)
     $empty=$null
@@ -139,6 +205,16 @@ function Change($id,$targets,$expected) {
             throw '未能确认默认拒绝'
         }
         $used=@($empty.view.adapters | Where-Object connected | ForEach-Object { $_.rules } | ForEach-Object { $_.weight })
+        if ($missingDhcp.Count -gt 0) {
+            $dw=[Math]::Max(50,$empty.base)
+            foreach ($d in $missingDhcp) {
+                do { $dw++ } while ($dw -in $used)
+                if ($dw -gt 65535) { throw '没有可用权重' }
+                $created+=Add-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $nic -Action Allow -Direction $d.direction -Weight $dw `
+                    -RemoteIPAddress $d.remote -Protocol UDP -LocalPort 68 -RemotePort 67 -Stateful $false -Passthru
+                $used+=$dw
+            }
+        }
         $weight=[Math]::Max(100,$empty.base)
         foreach ($item in $items) {
             foreach ($proto in 'TCP','UDP') {
@@ -150,6 +226,7 @@ function Change($id,$targets,$expected) {
                 }
                 if ($item.port -gt 0) { $params.RemotePort=$item.port }
                 $created+=Add-VMNetworkAdapterExtendedAcl @params
+                $used+=$weight
             }
         }
         $end=Inspect $id

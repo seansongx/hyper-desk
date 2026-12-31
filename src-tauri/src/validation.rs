@@ -229,12 +229,12 @@ mod tests {
         assert!(parse_endpoint("127.0.0.1").is_err());
         assert!(parse_machine_id("abc").is_err());
         assert_eq!(
-            parse_endpoint("91.193.233.136:8388").unwrap(),
-            (Ipv4Addr::new(91, 193, 233, 136), 8388)
+            parse_endpoint("198.51.100.10:8388").unwrap(),
+            (Ipv4Addr::new(198, 51, 100, 10), 8388)
         );
         assert_eq!(
-            parse_endpoint("91.193.233.136").unwrap(),
-            (Ipv4Addr::new(91, 193, 233, 136), 0)
+            parse_endpoint("198.51.100.10").unwrap(),
+            (Ipv4Addr::new(198, 51, 100, 10), 0)
         );
         assert!(parse_targets(vec![]).is_err());
         assert!(parse_targets(vec!["1.1.1.1".into(), "1.1.1.1".into()]).is_err());
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn vm_validation() {
-        assert_eq!(validate_vm_name(" Claude-Tokyo ").unwrap(), "Claude-Tokyo");
+        assert_eq!(validate_vm_name(" Win11-Lab ").unwrap(), "Win11-Lab");
         assert!(validate_vm_name("").is_err());
         assert!(validate_vm_name("bad/name").is_err());
         assert!(validate_vm_name("trailing.").is_err());

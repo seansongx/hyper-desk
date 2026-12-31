@@ -1,7 +1,7 @@
 ﻿# A single application-owned pipe. The ordinary process relays JSON from Rust.
 # Only the embedded guard and fixed dispatcher run in the elevated child.
 function Invoke-DevSession([string]$source, [IO.TextReader]$requests, [IO.TextWriter]$results) {
-    $name='vm-proxy-guard-'+[guid]::NewGuid().ToString('N')
+    $name='hyper-desk-'+[guid]::NewGuid().ToString('N')
     $nonce=[guid]::NewGuid().ToString('N')
     $pipe=[IO.Pipes.NamedPipeServerStream]::new($name,[IO.Pipes.PipeDirection]::InOut,1,
         [IO.Pipes.PipeTransmissionMode]::Byte,[IO.Pipes.PipeOptions]::Asynchronous)
@@ -25,13 +25,24 @@ try {
             if ($r.op -notin @('list','read','preview','apply','preview_clear','clear','host_info','list_vhds','create_vm','inspect_delete','delete_vm','power_vm','connect_vm','set_nested_virt','set_tpm')) { throw 'Invalid operation' }
             $payload=$null
             if ($r.op -in @('preview','apply')) {
-                $payload=@()
-                foreach ($item in @($r.payload)) {
+                $rawTargets=$r.payload
+                $allowDhcp=$false
+                $isObj=($r.payload -is [System.Collections.IDictionary] -and $r.payload.Contains('targets')) -or
+                    ($null -ne $r.payload -and $r.payload -isnot [array] -and $null -ne $r.payload.PSObject.Properties['targets'])
+                if ($isObj) {
+                    $rawTargets=$r.payload.targets
+                    if ($null -ne $r.payload.PSObject.Properties['allowDhcp']) {
+                        $allowDhcp=[bool]$r.payload.allowDhcp
+                    }
+                }
+                $targets=@()
+                foreach ($item in @($rawTargets)) {
                     if ($null -eq $item) { continue }
                     $address=[ipaddress]$item.ip
                     if ($address.AddressFamily -ne 'InterNetwork') { throw 'Invalid IPv4' }
-                    $payload += @{ip=$address.ToString(); port=[uint16]$item.port}
+                    $targets += @{ip=$address.ToString(); port=[uint16]$item.port}
                 }
+                $payload=if ($isObj) { @{targets=$targets; allowDhcp=$allowDhcp} } else { $targets }
             } elseif ($r.op -in @('create_vm','delete_vm','power_vm','set_nested_virt','set_tpm')) {
                 $payload=$r.payload
             }

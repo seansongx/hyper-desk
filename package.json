@@ -1,7 +1,12 @@
 {
-  "name": "vm-proxy-guard",
+  "name": "hyper-desk",
   "version": "0.1.0",
-  "description": "",
+  "description": "A modern Windows desktop manager for Hyper-V VMs, ISO images, and host-enforced outbound IP allowlists.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/seansongx/hyper-desk.git"
+  },
   "scripts": {
     "test": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/guard.ps1",
     "dev": "vite",
@@ -9,7 +14,15 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev"
   },
-  "keywords": [],
+  "keywords": [
+    "hyper-v",
+    "windows",
+    "tauri",
+    "rust",
+    "virtual-machine",
+    "acl",
+    "egress"
+  ],
   "author": "",
   "type": "module",
   "dependencies": {

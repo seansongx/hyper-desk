@@ -215,7 +215,7 @@ try {
     $handler.AllowAutoRedirect = $true
     $client = [System.Net.Http.HttpClient]::new($handler)
     $client.Timeout = [System.Threading.Timeout]::InfiniteTimeSpan
-    $client.DefaultRequestHeaders.UserAgent.ParseAdd('VMProxyGuard/0.1')
+    $client.DefaultRequestHeaders.UserAgent.ParseAdd('HyperDesk/0.1')
     if (-not [string]::IsNullOrWhiteSpace($pattern)) {
         $html = $client.GetStringAsync($url).GetAwaiter().GetResult()
         $matches = [regex]::Matches($html, 'href="([^"]+)"', 'IgnoreCase')
@@ -1114,9 +1114,9 @@ fn build_guide_script(preset: &PresetImage) -> String {
         r#"
 (function() {{
   function setup() {{
-    if (document.getElementById('vmpg-guide-banner')) return;
+    if (document.getElementById('hyperdesk-guide-banner')) return;
     var bar = document.createElement('div');
-    bar.id = 'vmpg-guide-banner';
+    bar.id = 'hyperdesk-guide-banner';
     bar.textContent = '目标地区：{label}（{locale}）— 请在下方选择 Windows 11 (multi-edition ISO) → 对应语言 → 64-bit Download，点击后软件将自动接管下载到镜像目录';
     bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#116858;color:#fff;font-size:13px;font-family:"Microsoft YaHei UI",sans-serif;padding:9px 16px;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,0.2);';
     if (document.body) {{
@@ -1280,7 +1280,7 @@ mod tests {
     #[test]
     fn cache_listing_detects_region_and_extra_isos() {
         let temp_base = std::env::temp_dir().join(format!(
-            "vmpg-img-test-{}",
+            "hyperdesk-img-test-{}",
             uuid::Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap()
         ));
         let img_dir = temp_base.join("_images");
@@ -1333,7 +1333,7 @@ mod tests {
     #[test]
     fn iso_metadata_reads_iso9660_volume_id_even_when_renamed() {
         let temp_dir = std::env::temp_dir().join(format!(
-            "vmpg-iso9660-test-{}",
+            "hyperdesk-iso9660-test-{}",
             uuid::Uuid::parse_str("55555555-5555-5555-5555-555555555555").unwrap()
         ));
         let _ = fs::remove_dir_all(&temp_dir);
@@ -1427,7 +1427,7 @@ mod tests {
         });
 
         let temp_dir = std::env::temp_dir().join(format!(
-            "vmpg-dl-test-{}",
+            "hyperdesk-dl-test-{}",
             uuid::Uuid::parse_str("33333333-3333-3333-3333-333333333333").unwrap()
         ));
         let _ = fs::remove_dir_all(&temp_dir);
@@ -1510,7 +1510,7 @@ mod tests {
         });
 
         let temp_dir = std::env::temp_dir().join(format!(
-            "vmpg-dl-pat-test-{}",
+            "hyperdesk-dl-pat-test-{}",
             uuid::Uuid::parse_str("44444444-4444-4444-4444-444444444444").unwrap()
         ));
         let _ = fs::remove_dir_all(&temp_dir);

@@ -34,7 +34,7 @@ import type {
   PresetImage,
 } from "@/lib/types";
 
-const URL_STORAGE_KEY = "vmpg.imageUrls.v1";
+const URL_STORAGE_KEY = "hyperdesk.imageUrls.v1";
 
 function loadSavedUrls(): Record<string, string> {
   try {

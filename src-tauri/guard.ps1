@@ -14,11 +14,16 @@
         'preview' {
             $s=Inspect $id
             if ($s.view.status -eq 'check') { throw $s.view.reason }
-            $items=@(Format-Targets $payload)
+            $parsed=Parse-AclPayload $payload
+            $items=@($parsed.items)
+            $allowDhcp=[bool]$parsed.allowDhcp
             if (!$items.Count) { throw '请至少添加一个代理节点' }
             $want=@($items | ForEach-Object { $_.ep })
             if ((@($want | Select-Object -Unique)).Count -ne $want.Count) { throw '存在重复的代理节点' }
-            if ($s.view.status -eq 'protected' -and ($want -join ',') -eq ($s.view.endpoints -join ',')) { throw '目标节点列表与当前白名单一致' }
+            $missingDhcp=@(if ($allowDhcp) { Get-MissingDhcpSpecs $s })
+            if ($s.view.status -eq 'protected' -and ($want -join ',') -eq ($s.view.endpoints -join ',') -and !$missingDhcp.Count) {
+                throw '目标节点列表与当前白名单一致'
+            }
             return @{view=$s.view; hash=Fingerprint $s}
         }
         'preview_clear' {
@@ -28,10 +33,10 @@
             return @{view=$s.view; hash=Fingerprint $s}
         }
         'apply' {
-            return (Invoke-WithLock "Global\VMProxyGuard-$id" '此虚拟机正在写入' { Change $id $payload $expected })
+            return (Invoke-WithLock "Global\HyperDesk-$id" '此虚拟机正在写入' { Change $id $payload $expected })
         }
         'clear' {
-            return (Invoke-WithLock "Global\VMProxyGuard-$id" '此虚拟机正在写入' { Clear-Rules $id $expected })
+            return (Invoke-WithLock "Global\HyperDesk-$id" '此虚拟机正在写入' { Clear-Rules $id $expected })
         }
         default { throw '无效操作' }
     }

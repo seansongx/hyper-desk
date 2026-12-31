@@ -1,6 +1,6 @@
 import type { AppSettings, HostInfo } from "./types";
 
-const SETTINGS_STORAGE_KEY = "vmpg.settings.v1";
+const SETTINGS_STORAGE_KEY = "hyperdesk.settings.v1";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   vmBasePath: "",

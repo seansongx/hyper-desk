@@ -5,8 +5,8 @@ import type {
   OsGroup,
 } from "./types";
 
-const LOCAL_ISOS_KEY = "vmpg.localIsos.v1";
-const MIRROR_SOURCE_KEY = "vmpg.mirrorSource.v1";
+const LOCAL_ISOS_KEY = "hyperdesk.localIsos.v1";
+const MIRROR_SOURCE_KEY = "hyperdesk.mirrorSource.v1";
 
 export const OS_GROUPS: { id: OsGroup; label: string }[] = [
   { id: "windows", label: "Windows" },

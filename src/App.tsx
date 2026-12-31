@@ -257,7 +257,7 @@ export function App() {
           <span>
             <ShieldCheck size={22} />
           </span>
-          VM Proxy Guard
+          HyperDesk
         </div>
         <div className="flex items-center gap-4">
           <small>{isDemoMode ? "模拟环境 · 不写入宿主机" : headerStatus}</small>

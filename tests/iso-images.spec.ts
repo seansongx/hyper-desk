@@ -22,7 +22,7 @@ test("select installed image from OS-grouped library dropdown and create VM", as
   );
 
   // Create VM with selected ISO
-  await dialog.getByPlaceholder("例如 Claude-Tokyo").fill("Win11-CN");
+  await dialog.getByPlaceholder("例如 Win11-Lab").fill("Win11-CN");
   await dialog.getByRole("button", { name: "创建虚拟机" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.locator("tr", { hasText: "Win11-CN" })).toBeVisible();

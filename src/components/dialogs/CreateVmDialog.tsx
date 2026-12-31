@@ -205,7 +205,7 @@ export function CreateVmDialog({
                 <Input
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="例如 Claude-Tokyo"
+                  placeholder="例如 Win11-Lab"
                   disabled={submitting}
                 />
               </label>

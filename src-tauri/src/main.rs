@@ -105,20 +105,38 @@ async fn read_rules(id: String) -> Reply {
 }
 
 #[tauri::command]
-async fn preview(id: String, targets: Vec<String>, plans: State<'_, PlanStore>) -> Reply {
+async fn preview(
+    id: String,
+    targets: Vec<String>,
+    allow_dhcp: Option<bool>,
+    plans: State<'_, PlanStore>,
+) -> Reply {
+    let allow_dhcp = allow_dhcp.unwrap_or(true);
     let (id, targets) = (parse_machine_id(&id)?, parse_targets(targets)?);
-    let payload = targets_json(&targets);
+    let payload = json!({
+        "targets": targets_json(&targets),
+        "allowDhcp": allow_dhcp,
+    });
     let result = worker(move || call("preview", id, payload, "")).await?;
     let hash = result["hash"].as_str().ok_or("缺少规则快照")?.to_owned();
-    plans.store(id, PlanAction::Apply(targets), hash);
+    plans.store(id, PlanAction::Apply(targets, allow_dhcp), hash);
     Ok(result["view"].clone())
 }
 
 #[tauri::command]
-async fn apply(id: String, targets: Vec<String>, plans: State<'_, PlanStore>) -> Reply {
+async fn apply(
+    id: String,
+    targets: Vec<String>,
+    allow_dhcp: Option<bool>,
+    plans: State<'_, PlanStore>,
+) -> Reply {
+    let allow_dhcp = allow_dhcp.unwrap_or(true);
     let (id, targets) = (parse_machine_id(&id)?, parse_targets(targets)?);
-    let hash = plans.take_matching(id, PlanAction::Apply(targets.clone()))?;
-    let payload = targets_json(&targets);
+    let hash = plans.take_matching(id, PlanAction::Apply(targets.clone(), allow_dhcp))?;
+    let payload = json!({
+        "targets": targets_json(&targets),
+        "allowDhcp": allow_dhcp,
+    });
     worker(move || {
         let view = call("apply", id, payload, &hash)?;
         let probes = probe_all(&targets);

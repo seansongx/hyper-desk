@@ -15,11 +15,12 @@ type MockVm = {
   path: string;
   disks: MockDisk[];
   endpoints: string[];
+  dhcp: boolean;
 };
 
 const machines: MockVm[] = [
   {
-    name: "Claude-Seoul",
+    name: "Win11-Dev",
     id: "demo-000",
     state: "Running",
     switches: ["Default Switch"],
@@ -29,16 +30,17 @@ const machines: MockVm[] = [
     dynamicMemory: false,
     nestedVirtualization: true,
     tpmEnabled: true,
-    path: "D:\\Dev\\VMs\\Claude-Seoul",
+    path: "D:\\Dev\\VMs\\Win11-Dev",
     disks: [
       {
-        path: "D:\\Dev\\VMs\\Claude-Seoul\\Virtual Hard Disks\\Claude-Seoul-OS.vhdx",
+        path: "D:\\Dev\\VMs\\Win11-Dev\\Virtual Hard Disks\\Win11-Dev-OS.vhdx",
       },
     ],
-    endpoints: ["91.193.233.136:8388"],
+    endpoints: ["198.51.100.10:8388"],
+    dhcp: true,
   },
   {
-    name: "REA",
+    name: "Ubuntu-Lab",
     id: "demo-001",
     state: "Off",
     switches: ["Default Switch"],
@@ -48,9 +50,10 @@ const machines: MockVm[] = [
     dynamicMemory: true,
     nestedVirtualization: false,
     tpmEnabled: false,
-    path: "D:\\Dev\\VMs\\REA",
-    disks: [{ path: "D:\\Dev\\VMs\\REA\\Virtual Hard Disks\\REA.vhdx" }],
+    path: "D:\\Dev\\VMs\\Ubuntu-Lab",
+    disks: [{ path: "D:\\Dev\\VMs\\Ubuntu-Lab\\Virtual Hard Disks\\Ubuntu-Lab.vhdx" }],
     endpoints: [],
+    dhcp: false,
   },
 ];
 
@@ -541,6 +544,7 @@ export async function mock(cmd: string, args: Record<string, unknown>) {
         },
       ],
       endpoints: [],
+      dhcp: false,
     };
     machines.push(created);
     return summary(created);
@@ -613,10 +617,55 @@ export async function mock(cmd: string, args: Record<string, unknown>) {
   }
   if (cmd === "apply") {
     vm.endpoints = [...(args.targets as string[])].sort();
+    if (args.allowDhcp) vm.dhcp = true;
   } else if (cmd === "clear_rules") {
     vm.endpoints = [];
+    vm.dhcp = false;
   }
   const endpoints = vm.endpoints;
+  const dhcpRules = vm.dhcp
+    ? [
+        {
+          protocol: "UDP",
+          action: "Allow",
+          direction: "Outbound",
+          stateful: false,
+          weight: 51,
+          remote: "255.255.255.255/32",
+          port: "67",
+          local: "Any",
+          lp: "68",
+          timeout: 0,
+          isolation: 0,
+        },
+        {
+          protocol: "UDP",
+          action: "Allow",
+          direction: "Outbound",
+          stateful: false,
+          weight: 52,
+          remote: "172.22.224.1/32",
+          port: "67",
+          local: "Any",
+          lp: "68",
+          timeout: 0,
+          isolation: 0,
+        },
+        {
+          protocol: "UDP",
+          action: "Allow",
+          direction: "Inbound",
+          stateful: false,
+          weight: 53,
+          remote: "172.22.224.1/32",
+          port: "67",
+          local: "Any",
+          lp: "68",
+          timeout: 0,
+          isolation: 0,
+        },
+      ]
+    : [];
   const rules = endpoints.length
     ? [
         ...endpoints.flatMap((ep, idx) => {
@@ -635,6 +684,7 @@ export async function mock(cmd: string, args: Record<string, unknown>) {
             isolation: 0,
           }));
         }),
+        ...dhcpRules,
         ...["Outbound", "Inbound"].map((direction) => ({
           protocol: "Any",
           action: "Deny",
@@ -652,6 +702,8 @@ export async function mock(cmd: string, args: Record<string, unknown>) {
     : [];
   const view = {
     endpoints,
+    dhcp: vm.dhcp,
+    dhcpCount: dhcpRules.length,
     status: endpoints.length ? "protected" : "open",
     reason: endpoints.length
       ? "已核对默认拒绝和有状态 TCP / UDP 放行"

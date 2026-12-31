@@ -40,6 +40,8 @@ export type View = {
   status: "protected" | "check" | "open" | "blocked";
   reason: string;
   endpoints: string[];
+  dhcp?: boolean;
+  dhcpCount?: number;
   adapters: Adapter[];
 };
 

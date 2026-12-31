@@ -31,10 +31,10 @@ async function call<T>(
 export const api = {
   listVms: () => call<VM[]>("list_vms"),
   readRules: (id: string) => call<View>("read_rules", { id }),
-  previewAcl: (id: string, targets: string[]) =>
-    call<View>("preview", { id, targets }),
-  applyAcl: (id: string, targets: string[]) =>
-    call<{ view: View; probes: Probes }>("apply", { id, targets }),
+  previewAcl: (id: string, targets: string[], allowDhcp = true) =>
+    call<View>("preview", { id, targets, allowDhcp }),
+  applyAcl: (id: string, targets: string[], allowDhcp = true) =>
+    call<{ view: View; probes: Probes }>("apply", { id, targets, allowDhcp }),
   previewClearAcl: (id: string) => call<View>("preview_clear", { id }),
   clearAcl: (id: string) => call<{ view: View }>("clear_rules", { id }),
   checkTcp: (id: string) =>
