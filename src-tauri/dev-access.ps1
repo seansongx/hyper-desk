@@ -22,17 +22,20 @@ try {
     while ($null -ne ($line=$reader.ReadLine())) {
         try {
             $r=ConvertFrom-Json -InputObject $line
-            if ($r.op -notin @('list','read','preview','apply','preview_clear','clear')) { throw 'Invalid operation' }
-            $targets=@()
+            if ($r.op -notin @('list','read','preview','apply','preview_clear','clear','host_info','create_vm','inspect_delete','delete_vm','power_vm')) { throw 'Invalid operation' }
+            $payload=$null
             if ($r.op -in @('preview','apply')) {
-                foreach ($item in @($r.targets)) {
+                $payload=@()
+                foreach ($item in @($r.payload)) {
                     if ($null -eq $item) { continue }
                     $address=[ipaddress]$item.ip
                     if ($address.AddressFamily -ne 'InterNetwork') { throw 'Invalid IPv4' }
-                    $targets += @{ip=$address.ToString(); port=[uint16]$item.port}
+                    $payload += @{ip=$address.ToString(); port=[uint16]$item.port}
                 }
+            } elseif ($r.op -in @('create_vm','delete_vm','power_vm')) {
+                $payload=$r.payload
             }
-            $value=Run-Guard ([string]$r.op) ([guid]$r.id) $targets ([string]$r.hash)
+            $value=Run-Guard ([string]$r.op) ([guid]$r.id) $payload ([string]$r.hash)
             $reply=@{value=$value}
         } catch { $reply=@{error=$_.Exception.Message} }
         $writer.WriteLine((ConvertTo-Json -InputObject $reply -Compress -Depth 16))

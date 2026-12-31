@@ -1,10 +1,11 @@
-use super::{
-    json, powershell, run_guard, targets_json, Ipv4Addr, Mutex, Reply, Stdio, Uuid, Value,
-};
+use crate::bridge::{guard_script, powershell, run_guard, Reply};
+use serde_json::{json, Value};
 use std::{
     io::{self, BufRead, BufReader, Write},
-    process::{Child, ChildStdout},
+    process::{Child, ChildStdout, Stdio},
+    sync::Mutex,
 };
+use uuid::Uuid;
 
 // Serialize discovery and all later requests, including across frontend reloads.
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
@@ -33,7 +34,7 @@ impl Session {
         let replies = BufReader::new(child.stdout.take().unwrap());
         let mut session = Self { child, replies };
         session.send(&json!({
-            "guard": include_str!("../guard.ps1"),
+            "guard": guard_script(),
             "bridge": include_str!("../dev-access.ps1"),
         }))?;
         Ok(session)
@@ -57,13 +58,13 @@ impl Session {
     }
 }
 
-pub(super) fn dispatch(op: &str, id: Uuid, targets: &[(Ipv4Addr, u16)], hash: &str) -> Reply {
+pub(super) fn dispatch(op: &str, id: Uuid, payload: Value, hash: &str) -> Reply {
     let mut session = SESSION.lock().map_err(|_| "请重启开发版")?;
     if session.is_none() {
         if op != "list" {
-            return run_guard(op, id, targets, hash);
+            return run_guard(op, id, payload, hash);
         }
-        let result = run_guard(op, id, targets, hash);
+        let result = run_guard(op, id, payload.clone(), hash);
         let denied = result.as_ref().err().is_some_and(|message| {
             let lower = message.to_lowercase();
             [
@@ -84,7 +85,7 @@ pub(super) fn dispatch(op: &str, id: Uuid, targets: &[(Ipv4Addr, u16)], hash: &s
     let request = json!({
         "op": op,
         "id": id.to_string(),
-        "targets": targets_json(targets),
+        "payload": payload,
         "hash": hash
     });
     match session.as_mut().unwrap().exchange(&request) {
