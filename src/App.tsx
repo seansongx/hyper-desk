@@ -7,6 +7,7 @@ import { SettingsView } from "@/components/SettingsView";
 import { VmListView } from "@/components/VmListView";
 import { CreateVmDialog } from "@/components/dialogs/CreateVmDialog";
 import { DeleteVmDialog } from "@/components/dialogs/DeleteVmDialog";
+import { EditVmDialog } from "@/components/dialogs/EditVmDialog";
 import { OutboundIpDialog } from "@/components/dialogs/OutboundIpDialog";
 import { TurnOffDialog } from "@/components/dialogs/TurnOffDialog";
 import { UpdateDialog } from "@/components/dialogs/UpdateDialog";
@@ -54,6 +55,7 @@ export function App() {
     basePath?: string;
   }>();
   const [deleteInfo, setDeleteInfo] = useState<DeleteInfo>();
+  const [editTarget, setEditTarget] = useState<VM>();
   const [turnOffTarget, setTurnOffTarget] = useState<VM>();
   const [outboundVm, setOutboundVm] = useState<VM>();
 
@@ -241,6 +243,15 @@ export function App() {
     }
   }
 
+  function openEditConfig(target: VM) {
+    setError("");
+    setEditTarget(target);
+    setModal("edit");
+    if (!hostInfo && !loadingHostInfo) {
+      void preloadHostInfo();
+    }
+  }
+
   async function openDelete(targetId: string) {
     setError("");
     setRowBusy(targetId, "正在检查磁盘");
@@ -401,6 +412,7 @@ export function App() {
               machines={machines}
               refreshing={refreshing}
               vmBusy={vmBusy}
+              onEditConfig={openEditConfig}
               onOpenOutbound={(target) => {
                 setOutboundVm(target);
                 setModal("outbound");
@@ -467,6 +479,34 @@ export function App() {
         onManageImages={() => {
           setModal("");
           setCreatePreset(undefined);
+          setActivePage("images");
+        }}
+      />
+      <EditVmDialog
+        open={modal === "edit"}
+        vm={editTarget}
+        hostInfo={hostInfo}
+        loadingHostInfo={loadingHostInfo}
+        imagesDir={effectiveImagesDir}
+        localIsos={localIsos}
+        onClose={() => {
+          setModal("");
+          setEditTarget(undefined);
+        }}
+        onSaved={async (updated, switchChanged) => {
+          setMachines((prev) =>
+            prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)),
+          );
+          setModal("");
+          setEditTarget(undefined);
+          stamp();
+          if (switchChanged) {
+            await refresh();
+          }
+        }}
+        onManageImages={() => {
+          setModal("");
+          setEditTarget(undefined);
           setActivePage("images");
         }}
       />

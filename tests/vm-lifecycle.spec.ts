@@ -73,9 +73,7 @@ test("create, control power, protect shared parent disk, and delete VM", async (
   await page.getByRole("tab", { name: "基于 VHDX 差分盘" }).click();
   await page
     .getByPlaceholder("输入 .vhdx 完整路径")
-    .fill(
-      "D:\\Dev\\VMs\\Win11-Dev\\Virtual Hard Disks\\Win11-Dev-OS.vhdx",
-    );
+    .fill("D:\\Dev\\VMs\\Win11-Dev\\Virtual Hard Disks\\Win11-Dev-OS.vhdx");
   await page.getByRole("button", { name: "创建虚拟机" }).click();
   await expect(page.locator("tr", { hasText: "Win11-Diff" })).toBeVisible();
 
@@ -181,4 +179,67 @@ test("operating on one VM only locks that row while other VMs remain interactive
   await expect(seoulRow).toContainText("已关机");
   await expect(seoulRow.getByRole("button", { name: "打开" })).toBeEnabled();
   await expect(seoulRow.getByRole("button", { name: "启动" })).toBeEnabled();
+});
+
+test("edit VM config for off VM and hot-swap ISO on running VM", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "虚拟机" })).toBeVisible();
+
+  // 1. Edit Off VM (Ubuntu-Lab): rename, CPU, memory, nested virt, TPM 2.0, mount ISO
+  const ubuntuRow = page.locator("tr", { hasText: "Ubuntu-Lab" });
+  await ubuntuRow.getByRole("button", { name: "更多" }).click();
+  await page.getByRole("menuitem", { name: "编辑配置" }).click();
+
+  const editDialog = page.getByRole("dialog", { name: "编辑虚拟机配置" });
+  await expect(editDialog).toBeVisible();
+  await editDialog.getByLabel("虚拟机名称").fill("Ubuntu-Updated");
+  await editDialog.getByLabel("CPU 核心").fill("6");
+  await editDialog.getByLabel("内存（GB）").fill("12");
+  await expect(editDialog.getByLabel(/启用动态内存/)).toBeChecked();
+  await editDialog.getByLabel(/启用嵌套虚拟化/).check();
+  await expect(editDialog.getByLabel(/启用动态内存/)).not.toBeChecked();
+  await editDialog.getByLabel(/启用 TPM 2\.0/).check();
+  const isoSelect = editDialog.getByLabel("系统安装镜像（可选）");
+  await isoSelect.selectOption("D:\\Dev\\VMs\\_images\\Win11_zh-CN_x64.iso");
+  await editDialog.getByRole("button", { name: "保存配置" }).click();
+  await expect(editDialog).toHaveCount(0);
+
+  const updatedRow = page.locator("tr", { hasText: "Ubuntu-Updated" });
+  await expect(updatedRow).toBeVisible();
+  await expect(updatedRow).toContainText("6 vCPU · 12 GB");
+  await expect(updatedRow).toContainText("嵌套虚拟化");
+  await expect(updatedRow).toContainText("TPM 2.0");
+
+  // 2. Edit Running VM (Win11-Dev): hardware locked, hot ISO mount & eject allowed
+  const winRow = page.locator("tr", { hasText: "Win11-Dev" });
+  await winRow.getByRole("button", { name: "更多" }).click();
+  await page.getByRole("menuitem", { name: "编辑配置" }).click();
+
+  const runningDialog = page.getByRole("dialog", { name: "编辑虚拟机配置" });
+  await expect(runningDialog).toContainText("虚拟机运行中");
+  await expect(runningDialog.getByLabel("虚拟机名称")).toBeDisabled();
+  await expect(runningDialog.getByLabel("CPU 核心")).toBeDisabled();
+  await expect(runningDialog.getByLabel("内存（GB）")).toBeDisabled();
+  await expect(runningDialog.getByLabel(/启用嵌套虚拟化/)).toBeDisabled();
+  await expect(runningDialog.getByLabel(/启用 TPM 2\.0/)).toBeDisabled();
+
+  await runningDialog
+    .getByLabel("系统安装镜像（可选）")
+    .selectOption("D:\\Dev\\VMs\\_images\\Win11_zh-CN_x64.iso");
+  await runningDialog.getByRole("button", { name: "保存配置" }).click();
+  await expect(runningDialog).toHaveCount(0);
+
+  // Reopen and eject ISO
+  await winRow.getByRole("button", { name: "更多" }).click();
+  await page.getByRole("menuitem", { name: "编辑配置" }).click();
+  const reopenDialog = page.getByRole("dialog", { name: "编辑虚拟机配置" });
+  await expect(reopenDialog.getByLabel("系统安装镜像（可选）")).toHaveValue(
+    "D:\\Dev\\VMs\\_images\\Win11_zh-CN_x64.iso",
+  );
+  await reopenDialog.getByRole("button", { name: "弹出镜像" }).click();
+  await expect(reopenDialog.getByLabel("系统安装镜像（可选）")).toHaveValue("");
+  await reopenDialog.getByRole("button", { name: "保存配置" }).click();
+  await expect(reopenDialog).toHaveCount(0);
 });

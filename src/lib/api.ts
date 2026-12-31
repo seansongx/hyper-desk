@@ -17,6 +17,7 @@ import type {
   MirrorSource,
   PowerAction,
   Probes,
+  UpdateVmInput,
   VM,
   View,
 } from "./types";
@@ -45,6 +46,8 @@ export const api = {
   hostInfo: () => call<HostInfo>("host_info"),
   listVhds: () => call<string[]>("list_vhds"),
   createVm: (spec: CreateVmInput) => call<VM>("create_vm", { spec }),
+  updateVm: (id: string, spec: UpdateVmInput) =>
+    call<VM>("update_vm", { id, spec }),
   inspectDeleteVm: (id: string) =>
     call<DeleteInfo>("inspect_delete_vm", { id }),
   deleteVm: (input: DeleteVmInput) => call<DeleteVmResult>("delete_vm", input),

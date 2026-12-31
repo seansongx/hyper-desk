@@ -17,7 +17,7 @@ use updater::UpdateManager;
 use uuid::Uuid;
 use validation::{
     parse_machine_id, parse_targets, targets_json, validate_create_vm_spec, validate_power_action,
-    validate_vm_name,
+    validate_update_vm_spec, validate_vm_name,
 };
 
 #[tauri::command]
@@ -40,6 +40,16 @@ async fn create_vm(spec: Value) -> Reply {
     worker(move || {
         let payload = validate_create_vm_spec(&spec)?;
         call("create_vm", Uuid::nil(), payload, "")
+    })
+    .await
+}
+
+#[tauri::command]
+async fn update_vm(id: String, spec: Value) -> Reply {
+    worker(move || {
+        let id = parse_machine_id(&id)?;
+        let payload = validate_update_vm_spec(&spec)?;
+        call("update_vm", id, payload, "")
     })
     .await
 }
@@ -265,6 +275,7 @@ fn main() {
             host_info,
             list_vhds,
             create_vm,
+            update_vm,
             inspect_delete_vm,
             delete_vm,
             power_vm,

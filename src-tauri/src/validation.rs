@@ -211,6 +211,66 @@ pub fn validate_create_vm_spec(spec: &Value) -> Result<Value, String> {
     }))
 }
 
+pub fn validate_update_vm_spec(spec: &Value) -> Result<Value, String> {
+    let obj = spec.as_object().ok_or("无效的虚拟机参数")?;
+    let name = validate_vm_name(obj.get("name").and_then(Value::as_str).unwrap_or(""))?;
+    let cpu = obj
+        .get("cpu")
+        .and_then(Value::as_u64)
+        .ok_or("CPU 核心数必须在 1-64 之间")?;
+    if !(1..=64).contains(&cpu) {
+        return Err("CPU 核心数必须在 1-64 之间".into());
+    }
+    let memory_gb = obj
+        .get("memoryGb")
+        .and_then(Value::as_u64)
+        .ok_or("内存大小必须在 1-256 GB 之间")?;
+    if !(1..=256).contains(&memory_gb) {
+        return Err("内存大小必须在 1-256 GB 之间".into());
+    }
+    let nested_virtualization = obj
+        .get("nestedVirtualization")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let dynamic_memory = if nested_virtualization {
+        false
+    } else {
+        obj.get("dynamicMemory")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let tpm_enabled = obj
+        .get("tpmEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let switch_name = obj
+        .get("switchName")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if switch_name.chars().any(char::is_control) {
+        return Err("无效的虚拟交换机名称".into());
+    }
+    let raw_iso = obj.get("isoPath").and_then(Value::as_str).unwrap_or("");
+    let iso_path = if raw_iso.trim().is_empty() {
+        String::new()
+    } else {
+        validate_windows_path(raw_iso, Some(".iso"))?
+    };
+
+    Ok(json!({
+        "name": name,
+        "cpu": cpu,
+        "memoryGb": memory_gb,
+        "dynamicMemory": dynamic_memory,
+        "nestedVirtualization": nested_virtualization,
+        "tpmEnabled": tpm_enabled,
+        "switchName": switch_name,
+        "isoPath": iso_path,
+    }))
+}
+
 pub fn validate_power_action(action: &str) -> Result<String, String> {
     match action {
         "start" | "shutdown" | "turnoff" => Ok(action.to_owned()),
@@ -329,5 +389,65 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(gen1["tpmEnabled"], false);
+    }
+
+    #[test]
+    fn update_vm_validation() {
+        let valid = validate_update_vm_spec(&json!({
+            "name": "Win11-Edited",
+            "cpu": 6,
+            "memoryGb": 16,
+            "dynamicMemory": true,
+            "nestedVirtualization": true,
+            "tpmEnabled": true,
+            "switchName": "Default Switch",
+            "isoPath": r"D:\ISOs\win11.iso"
+        }))
+        .unwrap();
+        assert_eq!(valid["name"], "Win11-Edited");
+        assert_eq!(valid["dynamicMemory"], false);
+        assert_eq!(valid["nestedVirtualization"], true);
+        assert_eq!(valid["tpmEnabled"], true);
+
+        let cleared_iso = validate_update_vm_spec(&json!({
+            "name": "Ubuntu",
+            "cpu": 2,
+            "memoryGb": 4,
+            "dynamicMemory": true,
+            "nestedVirtualization": false,
+            "tpmEnabled": false,
+            "switchName": "",
+            "isoPath": ""
+        }))
+        .unwrap();
+        assert_eq!(cleared_iso["dynamicMemory"], true);
+        assert_eq!(cleared_iso["isoPath"], "");
+
+        assert!(validate_update_vm_spec(&json!({
+            "name": "Bad",
+            "cpu": 0,
+            "memoryGb": 4
+        }))
+        .is_err());
+        assert!(validate_update_vm_spec(&json!({
+            "name": "Bad",
+            "cpu": 2,
+            "memoryGb": 512
+        }))
+        .is_err());
+        assert!(validate_update_vm_spec(&json!({
+            "name": "Bad",
+            "cpu": 2,
+            "memoryGb": 4,
+            "isoPath": r"D:\ISOs\win11.exe"
+        }))
+        .is_err());
+        assert!(validate_update_vm_spec(&json!({
+            "name": "Bad",
+            "cpu": 2,
+            "memoryGb": 4,
+            "switchName": "Default\nSwitch"
+        }))
+        .is_err());
     }
 }

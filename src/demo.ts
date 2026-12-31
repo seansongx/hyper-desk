@@ -12,6 +12,7 @@ type MockVm = {
   dynamicMemory: boolean;
   nestedVirtualization: boolean;
   tpmEnabled: boolean;
+  isoPath?: string;
   path: string;
   disks: MockDisk[];
   endpoints: string[];
@@ -312,6 +313,7 @@ const summary = (vm: MockVm) => ({
   dynamicMemory: vm.dynamicMemory,
   nestedVirtualization: vm.nestedVirtualization,
   tpmEnabled: vm.tpmEnabled,
+  isoPath: vm.isoPath ?? "",
   status: vm.endpoints.length ? "protected" : "open",
   endpoints: [...vm.endpoints],
 });
@@ -666,6 +668,56 @@ export async function mock(cmd: string, args: Record<string, unknown>) {
       throw new Error("修改 TPM 2.0 前请先关闭虚拟机");
     }
     vm.tpmEnabled = Boolean(args.enabled);
+    return summary(vm);
+  }
+  if (cmd === "update_vm") {
+    const spec = (args.spec ?? {}) as Record<string, unknown>;
+    const name = String(spec.name ?? "").trim();
+    if (!name) throw new Error("虚拟机名称不能为空");
+    const cpu = Number(spec.cpu ?? vm.cpu);
+    const memoryGb = Number(spec.memoryGb ?? vm.memoryGb);
+    const nestedVirtualization = Boolean(spec.nestedVirtualization);
+    const dynamicMemory = nestedVirtualization
+      ? false
+      : Boolean(spec.dynamicMemory);
+    const tpmEnabled = vm.generation === 2 ? Boolean(spec.tpmEnabled) : false;
+    const switchName = String(spec.switchName ?? "").trim();
+    const isoPath = String(spec.isoPath ?? "").trim();
+
+    const hardwareChanged =
+      name !== vm.name ||
+      cpu !== vm.cpu ||
+      memoryGb !== vm.memoryGb ||
+      dynamicMemory !== vm.dynamicMemory ||
+      nestedVirtualization !== vm.nestedVirtualization ||
+      (vm.generation === 2 && tpmEnabled !== vm.tpmEnabled);
+
+    if (vm.state !== "Off" && hardwareChanged) {
+      throw new Error(
+        "虚拟机运行中，仅支持修改虚拟交换机和 ISO 镜像；修改名称、CPU、内存、嵌套虚拟化或 TPM 2.0 请先关机",
+      );
+    }
+    if (
+      name.toLowerCase() !== vm.name.toLowerCase() &&
+      machines.some(
+        (m) => m.id !== vm.id && m.name.toLowerCase() === name.toLowerCase(),
+      )
+    ) {
+      throw new Error("已存在同名虚拟机");
+    }
+
+    vm.name = name;
+    vm.cpu = cpu;
+    vm.memoryGb = memoryGb;
+    vm.dynamicMemory = dynamicMemory;
+    vm.nestedVirtualization = nestedVirtualization;
+    vm.tpmEnabled = tpmEnabled;
+    if (vm.switches.length > 0) {
+      vm.switches = [switchName, ...vm.switches.slice(1)];
+    } else if (switchName) {
+      vm.switches = [switchName];
+    }
+    vm.isoPath = isoPath;
     return summary(vm);
   }
   if (cmd === "apply") {

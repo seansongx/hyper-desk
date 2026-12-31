@@ -207,8 +207,24 @@ try {
         if ($PSBoundParameters.ContainsKey('Count') -and $Count -gt 0) { $VM.ProcessorCount=$Count }
         if ($PSBoundParameters.ContainsKey('ExposeVirtualizationExtensions')) { $VM.ExposeVirtualizationExtensions=$ExposeVirtualizationExtensions }
     }
-    function Set-VMMemory($VM,[bool]$DynamicMemoryEnabled,[int64]$MinimumBytes=0,[int64]$MaximumBytes=0) { $VM.DynamicMemoryEnabled=$DynamicMemoryEnabled }
+    function Set-VMMemory($VM,[bool]$DynamicMemoryEnabled,[int64]$StartupBytes=0,[int64]$MinimumBytes=0,[int64]$MaximumBytes=0) {
+        $VM.DynamicMemoryEnabled=$DynamicMemoryEnabled
+        if ($PSBoundParameters.ContainsKey('StartupBytes') -and $StartupBytes -gt 0) { $VM.MemoryStartup=$StartupBytes }
+    }
+    function Rename-VM($VM,[string]$NewName) { $VM.Name=$NewName }
+    function Connect-VMNetworkAdapter($VMNetworkAdapter,[string]$SwitchName) {
+        $VMNetworkAdapter.SwitchName=$SwitchName
+        $VMNetworkAdapter.Connected=$true
+    }
+    function Disconnect-VMNetworkAdapter($VMNetworkAdapter) {
+        $VMNetworkAdapter.SwitchName=''
+        $VMNetworkAdapter.Connected=$false
+    }
+    function Add-VMNetworkAdapter($VM,[string]$SwitchName='') {
+        $script:nics[[string]$VM.Id]=@([pscustomobject]@{ Id=[string]$VM.Id+'-nic'; Name='Network Adapter'; SwitchId='sw'; SwitchName=$SwitchName; Connected=[bool]$SwitchName })
+    }
     function Add-VMDvdDrive($VM,[string]$Path) { $script:dvds[[string]$VM.Id]=[pscustomobject]@{ Path=$Path } }
+    function Set-VMDvdDrive($VMDvdDrive,[AllowNull()][string]$Path) { $VMDvdDrive.Path=$Path }
     function Get-VMDvdDrive($VM) { if ($script:dvds.ContainsKey([string]$VM.Id)) { $script:dvds[[string]$VM.Id] } }
     function Set-VMFirmware($VM,$FirstBootDevice) {}
     function Get-VMSnapshot($VM) { if ($script:snaps.ContainsKey([string]$VM.Id)) { $script:snaps[[string]$VM.Id] } }
@@ -325,8 +341,63 @@ try {
     } catch { $badName=$true }
     if (!$badName) { throw 'accepted wrong confirmName' }
 
+    # Update Off VM: rename, CPU, memory, nested virt (forces dynamicMemory=false), TPM, switch, ISO
+    $editedOff=Run-Guard update_vm $vmCopy.id ([pscustomobject]@{
+        name='CopyVM-Renamed'; cpu=6; memoryGb=12; dynamicMemory=$true; nestedVirtualization=$true; tpmEnabled=$false
+        switchName=''; isoPath=$isoFile
+    }) ''
+    if ($editedOff.name -ne 'CopyVM-Renamed' -or $editedOff.cpu -ne 6 -or $editedOff.memoryGb -ne 12) {
+        throw 'update_vm hardware fields failed'
+    }
+    if (!$editedOff.nestedVirtualization -or $editedOff.dynamicMemory -or $editedOff.tpmEnabled) {
+        throw 'update_vm nested/dynamic/tpm failed'
+    }
+    if ($editedOff.switches[0] -ne '' -or $editedOff.isoPath -ne $isoFile) {
+        throw 'update_vm switch/iso failed'
+    }
+    # Reject duplicate name on update_vm
+    $dupUpdate=$false
+    try {
+        $null=Run-Guard update_vm $vmCopy.id ([pscustomobject]@{
+            name='BaseVM'; cpu=6; memoryGb=12; dynamicMemory=$false; nestedVirtualization=$true; tpmEnabled=$false
+            switchName=''; isoPath=$isoFile
+        }) ''
+    } catch { $dupUpdate=$true }
+    if (!$dupUpdate) { throw 'update_vm accepted duplicate name' }
+    # Reconnect switch, eject ISO, and restore name before later delete assertions
+    $restoredOff=Run-Guard update_vm $vmCopy.id ([pscustomobject]@{
+        name='CopyVM'; cpu=6; memoryGb=12; dynamicMemory=$false; nestedVirtualization=$true; tpmEnabled=$true
+        switchName='Default Switch'; isoPath=''
+    }) ''
+    if ($restoredOff.name -ne 'CopyVM' -or $restoredOff.switches[0] -ne 'Default Switch' -or $restoredOff.isoPath -ne '' -or !$restoredOff.tpmEnabled) {
+        throw 'update_vm restore failed'
+    }
+
     # Reject delete and nested virt change on running VM
     $null=Run-Guard power_vm $vmCopy.id ([pscustomobject]@{ action='start' }) ''
+    # Running VM rejects hardware changes but allows hot ISO mount/eject and switch toggle
+    $hotHwFailed=$false
+    try {
+        $null=Run-Guard update_vm $vmCopy.id ([pscustomobject]@{
+            name='CopyVM'; cpu=8; memoryGb=12; dynamicMemory=$false; nestedVirtualization=$true; tpmEnabled=$true
+            switchName='Default Switch'; isoPath=''
+        }) ''
+    } catch { $hotHwFailed=$true }
+    if (!$hotHwFailed) { throw 'update_vm changed cpu on running vm' }
+    $hotIsoOn=Run-Guard update_vm $vmCopy.id ([pscustomobject]@{
+        name='CopyVM'; cpu=6; memoryGb=12; dynamicMemory=$false; nestedVirtualization=$true; tpmEnabled=$true
+        switchName=''; isoPath=$isoFile
+    }) ''
+    if ($hotIsoOn.switches[0] -ne '' -or $hotIsoOn.isoPath -ne $isoFile) {
+        throw 'update_vm hot iso/switch failed on running vm'
+    }
+    $hotIsoOff=Run-Guard update_vm $vmCopy.id ([pscustomobject]@{
+        name='CopyVM'; cpu=6; memoryGb=12; dynamicMemory=$false; nestedVirtualization=$true; tpmEnabled=$true
+        switchName='Default Switch'; isoPath=''
+    }) ''
+    if ($hotIsoOff.switches[0] -ne 'Default Switch' -or $hotIsoOff.isoPath -ne '') {
+        throw 'update_vm hot eject/reconnect failed on running vm'
+    }
     $nestedRunFailed=$false
     try {
         $null=Run-Guard set_nested_virt $vmCopy.id ([pscustomobject]@{ enabled=$true }) ''

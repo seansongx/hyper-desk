@@ -9,6 +9,7 @@ export type VM = {
   dynamicMemory?: boolean;
   nestedVirtualization?: boolean;
   tpmEnabled?: boolean;
+  isoPath?: string;
   status?: "protected" | "check" | "open" | "blocked";
   endpoints?: string[];
 };
@@ -84,6 +85,17 @@ export type CreateVmInput = {
   isoPath: string;
 };
 
+export type UpdateVmInput = {
+  name: string;
+  cpu: number;
+  memoryGb: number;
+  dynamicMemory: boolean;
+  nestedVirtualization: boolean;
+  tpmEnabled: boolean;
+  switchName: string;
+  isoPath: string;
+};
+
 export type DeleteVmInput = {
   id: string;
   confirmName: string;
@@ -114,7 +126,7 @@ export type AppSettings = {
 };
 
 export type ModalKind =
-  "" | "create" | "delete" | "turnoff" | "outbound" | "update";
+  "" | "create" | "edit" | "delete" | "turnoff" | "outbound" | "update";
 
 export type ImageRegion = "cn" | "us" | "kr" | "jp";
 

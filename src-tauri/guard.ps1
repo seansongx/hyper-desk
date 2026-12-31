@@ -10,6 +10,7 @@
         'connect_vm' { return (Connect-VM $id) }
         'set_nested_virt' { return (Set-NestedVirt $id $payload) }
         'set_tpm' { return (Set-Tpm $id $payload) }
+        'update_vm' { return (Update-VM $id $payload) }
         'read' { return (Inspect $id).view }
         'preview' {
             $s=Inspect $id

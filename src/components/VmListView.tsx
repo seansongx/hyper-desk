@@ -12,6 +12,7 @@ import {
   PowerOff,
   Search,
   Shield,
+  SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,7 @@ type VmListViewProps = {
   machines: VM[];
   refreshing: boolean;
   vmBusy: Record<string, string>;
+  onEditConfig: (vm: VM) => void;
   onOpenOutbound: (vm: VM) => void;
   onCreate: () => void;
   onPower: (id: string, action: PowerAction) => void;
@@ -44,6 +46,7 @@ export function VmListView({
   machines,
   refreshing,
   vmBusy,
+  onEditConfig,
   onOpenOutbound,
   onCreate,
   onPower,
@@ -232,6 +235,12 @@ export function VmListView({
                                   强制关闭
                                 </DropdownMenuItem>
                               )}
+                              <DropdownMenuItem
+                                onSelect={() => onEditConfig(m)}
+                              >
+                                <SlidersHorizontal size={14} />
+                                编辑配置
+                              </DropdownMenuItem>
                               <DropdownMenuItem
                                 onSelect={() => onOpenOutbound(m)}
                               >

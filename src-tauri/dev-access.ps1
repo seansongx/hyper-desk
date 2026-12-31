@@ -22,7 +22,7 @@ try {
     while ($null -ne ($line=$reader.ReadLine())) {
         try {
             $r=ConvertFrom-Json -InputObject $line
-            if ($r.op -notin @('list','read','preview','apply','preview_clear','clear','host_info','list_vhds','create_vm','inspect_delete','delete_vm','power_vm','connect_vm','set_nested_virt','set_tpm')) { throw 'Invalid operation' }
+            if ($r.op -notin @('list','read','preview','apply','preview_clear','clear','host_info','list_vhds','create_vm','inspect_delete','delete_vm','power_vm','connect_vm','set_nested_virt','set_tpm','update_vm')) { throw 'Invalid operation' }
             $payload=$null
             if ($r.op -in @('preview','apply')) {
                 $rawTargets=$r.payload
@@ -43,7 +43,7 @@ try {
                     $targets += @{ip=$address.ToString(); port=[uint16]$item.port}
                 }
                 $payload=if ($isObj) { @{targets=$targets; allowDhcp=$allowDhcp} } else { $targets }
-            } elseif ($r.op -in @('create_vm','delete_vm','power_vm','set_nested_virt','set_tpm')) {
+            } elseif ($r.op -in @('create_vm','delete_vm','power_vm','set_nested_virt','set_tpm','update_vm')) {
                 $payload=$r.payload
             }
             $value=Run-Guard ([string]$r.op) ([guid]$r.id) $payload ([string]$r.hash)

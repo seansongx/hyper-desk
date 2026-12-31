@@ -495,3 +495,118 @@ function Set-Tpm($id,$spec) {
         return (Format-VmSummary $vm)
     }
 }
+
+function Update-VM($id,$spec) {
+    Invoke-WithLock "Global\HyperDesk-$id" '此虚拟机正在执行其他操作' {
+        $vm=Get-VM -Id ([guid]$id)
+        $name=([string]$spec.name).Trim()
+        if ($name.Length -lt 1 -or $name.Length -gt 64 -or $name -match '[\\/:*?"<>|]' -or $name.EndsWith('.')) {
+            throw '虚拟机名称无效（1-64 个字符，不能包含特殊路径字符）'
+        }
+        $cpu=[int]$spec.cpu
+        if ($cpu -lt 1 -or $cpu -gt 64) { throw 'CPU 核心数必须在 1-64 之间' }
+        $memoryGb=[int]$spec.memoryGb
+        if ($memoryGb -lt 1 -or $memoryGb -gt 256) { throw '内存大小必须在 1-256 GB 之间' }
+        $nestedVirtualization=if ($null -ne $spec.PSObject.Properties['nestedVirtualization']) { [bool]$spec.nestedVirtualization } else { $false }
+        $dynamicMemory=if ($nestedVirtualization) { $false } else { [bool]$spec.dynamicMemory }
+        $tpmEnabled=if ([int]$vm.Generation -ne 2) { $false } elseif ($null -ne $spec.PSObject.Properties['tpmEnabled']) { [bool]$spec.tpmEnabled } else { $false }
+        $switchName=([string]$spec.switchName).Trim()
+        $isoPath=([string]$spec.isoPath).Trim()
+
+        $curCpu=[int]$vm.ProcessorCount
+        $curMemGb=[int][Math]::Max(1,[Math]::Round([double]$vm.MemoryStartup / 1GB))
+        $curDyn=[bool]$vm.DynamicMemoryEnabled
+        $curNested=[bool](Get-VMProcessor -VM $vm).ExposeVirtualizationExtensions
+        $curTpm=if ([int]$vm.Generation -eq 2) { [bool](Get-VMSecurity -VM $vm).TpmEnabled } else { $false }
+
+        $hardwareChanged=($name -cne [string]$vm.Name) -or
+            ($cpu -ne $curCpu) -or
+            ($memoryGb -ne $curMemGb) -or
+            ($dynamicMemory -ne $curDyn) -or
+            ($nestedVirtualization -ne $curNested) -or
+            (([int]$vm.Generation -eq 2) -and ($tpmEnabled -ne $curTpm))
+
+        if ([string]$vm.State -ne 'Off' -and $hardwareChanged) {
+            throw '虚拟机运行中，仅支持修改虚拟交换机和 ISO 镜像；修改名称、CPU、内存、嵌套虚拟化或 TPM 2.0 请先关机'
+        }
+
+        if ($name -ine [string]$vm.Name) {
+            foreach ($other in @(Get-VM)) {
+                if ([string]$other.Id -ne [string]$vm.Id -and [string]$other.Name -ieq $name) {
+                    throw '已存在同名虚拟机'
+                }
+            }
+        }
+        if ($switchName) {
+            $sw=@(Get-VMSwitch | Where-Object { [string]$_.Name -ceq $switchName })
+            if (!$sw.Count) { throw '指定的虚拟交换机不存在' }
+        }
+        if ($isoPath) {
+            if (!$isoPath.ToLowerInvariant().EndsWith('.iso') -or !(Test-Path -LiteralPath $isoPath -PathType Leaf)) {
+                throw '指定的 ISO 文件不存在或格式不正确'
+            }
+        }
+
+        if ($name -cne [string]$vm.Name) {
+            Rename-VM -VM $vm -NewName $name
+            $vm=Get-VM -Id ([guid]$id)
+        }
+        if ($cpu -ne $curCpu -or $nestedVirtualization -ne $curNested) {
+            Set-VMProcessor -VM $vm -Count $cpu -ExposeVirtualizationExtensions $nestedVirtualization
+        }
+        if ($memoryGb -ne $curMemGb -or $dynamicMemory -ne $curDyn) {
+            $startupBytes=[int64]$memoryGb * 1GB
+            if ($dynamicMemory) {
+                Set-VMMemory -VM $vm -DynamicMemoryEnabled $true -StartupBytes $startupBytes -MinimumBytes ([int64][Math]::Min($memoryGb,2) * 1GB) -MaximumBytes $startupBytes
+            } else {
+                Set-VMMemory -VM $vm -DynamicMemoryEnabled $false -StartupBytes $startupBytes
+            }
+        }
+        if ([int]$vm.Generation -eq 2 -and $tpmEnabled -ne $curTpm) {
+            if ($tpmEnabled) {
+                try {
+                    Enable-VMTPM -VM $vm | Out-Null
+                } catch {
+                    Set-VMKeyProtector -VM $vm -NewLocalKeyProtector | Out-Null
+                    Enable-VMTPM -VM $vm | Out-Null
+                }
+            } else {
+                Disable-VMTPM -VM $vm | Out-Null
+            }
+        }
+
+        $adapters=@(Get-VMNetworkAdapter -VM $vm)
+        $curSwitch=if ($adapters.Count -gt 0) { [string]$adapters[0].SwitchName } else { '' }
+        if ($switchName -cne $curSwitch) {
+            if ($switchName) {
+                if ($adapters.Count -gt 0) {
+                    Connect-VMNetworkAdapter -VMNetworkAdapter $adapters[0] -SwitchName $switchName
+                } else {
+                    Add-VMNetworkAdapter -VM $vm -SwitchName $switchName | Out-Null
+                }
+            } elseif ($adapters.Count -gt 0 -and ![string]::IsNullOrWhiteSpace($curSwitch)) {
+                Disconnect-VMNetworkAdapter -VMNetworkAdapter $adapters[0]
+            }
+        }
+
+        $dvd=Get-VMDvdDrive -VM $vm | Select-Object -First 1
+        $curIso=if ($null -ne $dvd -and $null -ne $dvd.Path) { [string]$dvd.Path } else { '' }
+        if ($isoPath -ine $curIso) {
+            if ($isoPath) {
+                if ($null -ne $dvd) {
+                    Set-VMDvdDrive -VMDvdDrive $dvd -Path $isoPath | Out-Null
+                } else {
+                    if ([string]$vm.State -ne 'Off' -and [int]$vm.Generation -eq 1) {
+                        throw '第 1 代虚拟机首次添加光驱前请先关机'
+                    }
+                    Add-VMDvdDrive -VM $vm -Path $isoPath | Out-Null
+                }
+            } elseif ($null -ne $dvd -and ![string]::IsNullOrWhiteSpace($curIso)) {
+                Set-VMDvdDrive -VMDvdDrive $dvd -Path $null | Out-Null
+            }
+        }
+
+        $vm=Get-VM -Id ([guid]$id)
+        return (Format-VmSummary $vm)
+    }
+}

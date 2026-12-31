@@ -51,6 +51,14 @@ function Format-VmSummary($vm) {
             }
         } catch {}
     }
+    if ($null -ne (Get-Command Get-VMDvdDrive -ErrorAction SilentlyContinue)) {
+        try {
+            $dvd=Get-VMDvdDrive -VM $vm | Select-Object -First 1
+            $item.isoPath=if ($null -ne $dvd -and $null -ne $dvd.Path) { [string]$dvd.Path } else { '' }
+        } catch {
+            $item.isoPath=''
+        }
+    }
     return $item
 }
 
