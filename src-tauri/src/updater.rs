@@ -1755,6 +1755,16 @@ mod tests {
                 "size": 300
             }),
             json!({
+                "name": "HyperDesk_0.2.0_x64-setup.exe.sig",
+                "browser_download_url": "https://github.com/seansongx/hyper-desk/releases/download/v0.2.0/HyperDesk_0.2.0_x64-setup.exe.sig",
+                "size": 1
+            }),
+            json!({
+                "name": "latest.json",
+                "browser_download_url": "https://github.com/seansongx/hyper-desk/releases/download/v0.2.0/latest.json",
+                "size": 1
+            }),
+            json!({
                 "name": "SHA256SUMS.txt",
                 "browser_download_url": "https://github.com/seansongx/hyper-desk/releases/download/v0.2.0/SHA256SUMS.txt",
                 "size": 400
@@ -1774,7 +1784,7 @@ mod tests {
             .unwrap()
             .ends_with("/SHA256SUMS.txt.sig"));
 
-        let (_, unsigned) = select_release_asset(&assets[..4], "portable");
+        let (_, unsigned) = select_release_asset(&assets[..assets.len() - 1], "portable");
         assert!(unsigned.signature.is_none());
 
         let (nsis_asset, _) = select_release_asset(&assets, "nsis");
