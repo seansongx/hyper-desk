@@ -148,6 +148,112 @@ Assert-State check
 $cp=Run-Guard preview_clear $id @() ''
 $null=Run-Guard clear $id @() $cp.hash
 Assert-State open
+# --- Restrictions must survive adapter changes (child scope keeps these mocks local) ---
+& {
+    $script:acl=@{}
+    $script:guardNics=@()
+    $script:starts=0
+    $script:guardVm=[pscustomobject]@{Id=[guid]::NewGuid();Name='guarded';State='Off';Generation=1;ProcessorCount=2;MemoryStartup=4GB;DynamicMemoryEnabled=$false}
+    $gid=$script:guardVm.Id
+    function New-Nic($name,$switch) { [pscustomobject]@{Id=$name;Name=$name;SwitchId=$switch;SwitchName=$switch;Connected=[bool]$switch} }
+    function Get-VM($Id) { $script:guardVm }
+    function Get-VMNetworkAdapter($VM) { $script:guardNics }
+    function Get-VMNetworkAdapterExtendedAcl($VMNetworkAdapter) { $script:acl[$VMNetworkAdapter.Id] | Where-Object { $_ } }
+    function Add-VMNetworkAdapterExtendedAcl($VMNetworkAdapter,$Direction,$Action,$RemoteIPAddress,$Protocol,$RemotePort='Any',$Weight,[bool]$Stateful,$IdleSessionTimeout,[string]$LocalPort='Any',[switch]$Passthru) {
+        $r=[pscustomobject]@{Direction=$Direction;Action=$Action;RemoteIPAddress=$RemoteIPAddress;LocalIPAddress='Any';LocalPort=$LocalPort;RemotePort=[string]$RemotePort;Protocol=$Protocol;Weight=$Weight;Stateful=$Stateful;IdleSessionTimeout=$IdleSessionTimeout;IsolationID=0}
+        $script:acl[$VMNetworkAdapter.Id]=@($script:acl[$VMNetworkAdapter.Id] | Where-Object { $_ })+$r
+        if ($Passthru) { $r }
+    }
+    function Get-VMProcessor($VM) { [pscustomobject]@{ExposeVirtualizationExtensions=$false} }
+    function Get-VMDvdDrive($VM) {}
+    function Get-VMSwitch { [pscustomobject]@{Name='LAN'}; [pscustomobject]@{Name='LAN2'} }
+    function Connect-VMNetworkAdapter($VMNetworkAdapter,$SwitchName) { $VMNetworkAdapter.SwitchName=$SwitchName; $VMNetworkAdapter.SwitchId=$SwitchName; $VMNetworkAdapter.Connected=$true }
+    function Disconnect-VMNetworkAdapter($VMNetworkAdapter) { $VMNetworkAdapter.SwitchName=''; $VMNetworkAdapter.SwitchId=''; $VMNetworkAdapter.Connected=$false }
+    function Add-VMNetworkAdapter($VM,$SwitchName) { $script:guardNics=@($script:guardNics)+(New-Nic 'new' $SwitchName) }
+    function Start-VM($VM) { $script:starts++; $VM.State='Running' }
+    function Open-VmConsole($vmName,$vmId) {}
+    function Reset-Guarded($nics) {
+        $script:acl=@{}; $script:guardNics=@($nics); $script:guardVm.State='Off'; $script:starts=0
+    }
+    function Protect-Guarded {
+        $payload=@{ targets=@(@{ip='1.1.1.1';port=8388}); allowDhcp=$true }
+        $plan=Run-Guard preview $gid $payload ''
+        $null=Run-Guard apply $gid $payload $plan.hash
+    }
+    function Switch-Guarded($switch,$required=$true) {
+        Run-Guard update_vm $gid ([pscustomobject]@{name='guarded';cpu=2;memoryGb=4;dynamicMemory=$false;switchName=$switch;isoPath='';requireRestricted=$required}) ''
+    }
+    function Start-Guarded($required) { Run-Guard power_vm $gid ([pscustomobject]@{action='start';requireRestricted=$required}) '' }
+    function Assert-Fails([string]$label,[scriptblock]$body) {
+        $failed=$false
+        try { $null=& $body } catch { $failed=$true }
+        if (!$failed) { throw "should be refused: $label" }
+    }
+    function Assert-Guarded([string]$status,[bool]$restricted,[string]$label) {
+        $item=@(Machines)[0]
+        if ($item.status -ne $status -or $item.restricted -ne $restricted) { throw "$label => $($item.status) / $($item.restricted)" }
+        $item
+    }
+
+    # Editing the switch changes the connected, restricted adapter and not the spare one listed first
+    Reset-Guarded @((New-Nic 'spare' ''),(New-Nic 'main' 'LAN'))
+    Protect-Guarded
+    $item=Assert-Guarded protected $true 'spare adapter'
+    if ($item.currentSwitch -ne 'LAN' -or ($item.spares -join ',') -ne 'spare') { throw 'spare adapter not reported' }
+    $null=Switch-Guarded 'LAN2'
+    if ($script:guardNics[0].Connected -or $script:guardNics[1].SwitchName -ne 'LAN2') { throw 'edited the wrong adapter' }
+    $null=Assert-Guarded protected $true 'after switching'
+
+    # Disconnecting and reconnecting keeps using the adapter that carries the rules
+    $null=Switch-Guarded ''
+    if ($script:guardNics[1].Connected) { throw 'not disconnected' }
+    $null=Assert-Guarded check $true 'disconnected VM cannot leak'
+    $null=Start-Guarded $true
+    $null=Switch-Guarded 'LAN'
+    if ($script:guardNics[0].Connected) { throw 'reconnected the spare adapter' }
+    $null=Assert-Guarded protected $true 'after reconnecting'
+
+    # Restarting leaves every rule untouched
+    $before=ConvertTo-Json $script:acl -Depth 5
+    $script:guardVm.State='Off'
+    $null=Start-Guarded $true
+    if ($script:guardVm.State -ne 'Running' -or (ConvertTo-Json $script:acl -Depth 5) -ne $before) { throw 'restart changed rules' }
+
+    # An unrestricted adapter cannot bypass the restriction on another one, marked or not
+    Reset-Guarded @((New-Nic 'open' 'LAN'),(New-Nic 'main' ''))
+    foreach ($direction in 'Inbound','Outbound') { Add-VMNetworkAdapterExtendedAcl $script:guardNics[1] $direction Deny -Weight 1 }
+    Assert-Fails 'bypass through second adapter' { Switch-Guarded 'LAN2' $false }
+    if ($script:guardNics[0].SwitchName -ne 'LAN') { throw 'refused change was applied' }
+
+    # Two connected adapters are ambiguous
+    Reset-Guarded @((New-Nic 'a' 'LAN'),(New-Nic 'b' 'LAN'))
+    Assert-Fails 'ambiguous adapter' { Switch-Guarded 'LAN2' $false }
+    Assert-Fails 'start with two open adapters' { Start-Guarded $true }
+
+    # A replaced adapter has no rules: refused while running, and the VM cannot start until it is restricted again
+    Reset-Guarded @()
+    $script:guardVm.State='Running'
+    Assert-Fails 'hot-add open adapter' { Switch-Guarded 'LAN' }
+    if ($script:guardNics.Count) { throw 'adapter was added anyway' }
+    $script:guardVm.State='Off'
+    $null=Switch-Guarded 'LAN'
+    $null=Assert-Guarded open $false 'replaced adapter'
+    Assert-Fails 'start without rules' { Start-Guarded $true }
+    if ($script:starts) { throw 'VM was started without rules' }
+    Protect-Guarded
+    $null=Start-Guarded $true
+    if ($script:starts -ne 1) { throw 'restricted VM did not start' }
+
+    # Partly lost rules also block the start; VMs that were never restricted are unaffected
+    $script:guardVm.State='Off'
+    $script:acl['new']=@($script:acl['new'] | Where-Object { $_.Action -ne 'Deny' -or $_.Direction -ne 'Inbound' })
+    $null=Assert-Guarded check $false 'partly lost rules'
+    Assert-Fails 'start with partly lost rules' { Start-Guarded $true }
+    Reset-Guarded @((New-Nic 'plain' 'LAN'))
+    $null=Switch-Guarded 'LAN2' $false
+    $null=Start-Guarded $false
+    if ($script:starts -ne 1) { throw 'unrestricted VM did not start' }
+}
 'All simulated ACL checks passed.'
 
 # --- VM lifecycle simulation ---

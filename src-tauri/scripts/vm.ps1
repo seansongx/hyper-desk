@@ -439,6 +439,9 @@ function Power-VM($id,$spec) {
         $action=[string]$spec.action
         switch ($action) {
             'start' {
+                if ([string]$vm.State -ne 'Running' -and (Test-RequireRestricted $spec) -and !(Test-Restricted (Inspect $id).view)) {
+                    throw '已阻止启动：这台虚拟机原本限制了出站 IP，但现在的网卡没有完整的限制规则，启动后可能直接联网。请先在「出站 IP」重新启用限制'
+                }
                 if ([string]$vm.State -ne 'Running') { Start-VM -VM $vm | Out-Null }
                 try { Open-VmConsole ([string]$vm.Name) ([string]$vm.Id) } catch {}
             }
@@ -546,6 +549,14 @@ function Update-VM($id,$spec) {
                 throw '指定的 ISO 文件不存在或格式不正确'
             }
         }
+        $nic=Get-EditableAdapter $vm
+        $curSwitch=if ($null -ne $nic) { [string]$nic.SwitchName } else { '' }
+        if ($switchName -cne $curSwitch) {
+            if (@(Get-VMNetworkAdapter -VM $vm | Where-Object { $_.Connected }).Count -gt 1) {
+                throw '该虚拟机有多块已连接的网卡，无法确定要修改哪一块，请在 Hyper-V 管理器中切换'
+            }
+            if ($switchName) { Assert-SafeConnect $vm $nic (Test-RequireRestricted $spec) }
+        }
 
         if ($name -cne [string]$vm.Name) {
             Rename-VM -VM $vm -NewName $name
@@ -575,17 +586,15 @@ function Update-VM($id,$spec) {
             }
         }
 
-        $adapters=@(Get-VMNetworkAdapter -VM $vm)
-        $curSwitch=if ($adapters.Count -gt 0) { [string]$adapters[0].SwitchName } else { '' }
         if ($switchName -cne $curSwitch) {
             if ($switchName) {
-                if ($adapters.Count -gt 0) {
-                    Connect-VMNetworkAdapter -VMNetworkAdapter $adapters[0] -SwitchName $switchName
+                if ($null -ne $nic) {
+                    Connect-VMNetworkAdapter -VMNetworkAdapter $nic -SwitchName $switchName
                 } else {
                     Add-VMNetworkAdapter -VM $vm -SwitchName $switchName | Out-Null
                 }
-            } elseif ($adapters.Count -gt 0 -and ![string]::IsNullOrWhiteSpace($curSwitch)) {
-                Disconnect-VMNetworkAdapter -VMNetworkAdapter $adapters[0]
+            } elseif ($null -ne $nic) {
+                Disconnect-VMNetworkAdapter -VMNetworkAdapter $nic
             }
         }
 

@@ -1193,8 +1193,14 @@ td:first-child {
   flex-shrink: 0;
   margin-top: 2px;
 }
-.warning button {
+.warning > button,
+.warning-actions {
   margin-left: auto;
+}
+.warning-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
 }
 .vm-controls {
   margin-left: auto;

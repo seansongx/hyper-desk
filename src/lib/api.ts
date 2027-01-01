@@ -48,13 +48,13 @@ export const api = {
   hostInfo: () => call<HostInfo>("host_info"),
   listVhds: () => call<string[]>("list_vhds"),
   createVm: (spec: CreateVmInput) => call<VM>("create_vm", { spec }),
-  updateVm: (id: string, spec: UpdateVmInput) =>
-    call<VM>("update_vm", { id, spec }),
+  updateVm: (id: string, spec: UpdateVmInput, requireRestricted = false) =>
+    call<VM>("update_vm", { id, spec, requireRestricted }),
   inspectDeleteVm: (id: string) =>
     call<DeleteInfo>("inspect_delete_vm", { id }),
   deleteVm: (input: DeleteVmInput) => call<DeleteVmResult>("delete_vm", input),
-  powerVm: (id: string, action: PowerAction) =>
-    call<VM>("power_vm", { id, action }),
+  powerVm: (id: string, action: PowerAction, requireRestricted = false) =>
+    call<VM>("power_vm", { id, action, requireRestricted }),
   connectVm: (id: string) => call<VM>("connect_vm", { id }),
   setNestedVirt: (id: string, enabled: boolean) =>
     call<VM>("set_nested_virt", { id, enabled }),

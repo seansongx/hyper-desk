@@ -45,10 +45,11 @@ async fn create_vm(spec: Value) -> Reply {
 }
 
 #[tauri::command]
-async fn update_vm(id: String, spec: Value) -> Reply {
+async fn update_vm(id: String, spec: Value, require_restricted: Option<bool>) -> Reply {
     worker(move || {
         let id = parse_machine_id(&id)?;
-        let payload = validate_update_vm_spec(&spec)?;
+        let mut payload = validate_update_vm_spec(&spec)?;
+        payload["requireRestricted"] = json!(require_restricted.unwrap_or(false));
         call("update_vm", id, payload, "")
     })
     .await
@@ -79,11 +80,15 @@ async fn delete_vm(id: String, confirm_name: String, force: bool, delete_files: 
 }
 
 #[tauri::command]
-async fn power_vm(id: String, action: String) -> Reply {
+async fn power_vm(id: String, action: String, require_restricted: Option<bool>) -> Reply {
     worker(move || {
         let id = parse_machine_id(&id)?;
         let action = validate_power_action(&action)?;
-        call("power_vm", id, json!({ "action": action }), "")
+        let payload = json!({
+            "action": action,
+            "requireRestricted": require_restricted.unwrap_or(false),
+        });
+        call("power_vm", id, payload, "")
     })
     .await
 }

@@ -1,6 +1,6 @@
 {
   "name": "hyper-desk",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "A modern Windows desktop manager for Hyper-V VMs, ISO images, and host-enforced outbound IP allowlists.",
   "license": "MIT",
   "repository": {

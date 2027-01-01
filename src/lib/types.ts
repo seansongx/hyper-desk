@@ -3,6 +3,8 @@ export type VM = {
   name: string;
   state: string;
   switches: string[];
+  /** 编辑配置时会修改的那块网卡所连的交换机 */
+  currentSwitch?: string;
   cpu?: number;
   memoryGb?: number;
   generation?: number;
@@ -12,6 +14,10 @@ export type VM = {
   isoPath?: string;
   status?: "protected" | "check" | "open" | "blocked";
   endpoints?: string[];
+  /** false 表示有网卡可能直接联网 */
+  restricted?: boolean;
+  /** 未连接且没有限制规则的网卡 */
+  spares?: string[];
 };
 
 export type Rule = {
@@ -44,6 +50,7 @@ export type View = {
   dhcp?: boolean;
   dhcpComplete?: boolean;
   dhcpCount?: number;
+  spares?: string[];
   adapters: Adapter[];
 };
 

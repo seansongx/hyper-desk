@@ -20,7 +20,12 @@ import { TurnOffDialog } from "@/components/dialogs/TurnOffDialog";
 import { UpdateDialog } from "@/components/dialogs/UpdateDialog";
 import { api, isDemoMode } from "@/lib/api";
 import { loadLocalIsos, saveLocalIsos } from "@/lib/localImages";
-import { isAccessDeniedError } from "@/lib/rules";
+import { isAccessDeniedError, isRestricted } from "@/lib/rules";
+import {
+  loadRestrictedVms,
+  rememberRestricted,
+  saveRestrictedVms,
+} from "@/lib/restrictedVms";
 import {
   loadSettings,
   resolveImagesDir,
@@ -48,6 +53,8 @@ export function App() {
     loadLocalIsos(),
   );
   const [machines, setMachines] = useState<VM[]>([]);
+  const [restrictedIds, setRestrictedIds] =
+    useState<string[]>(loadRestrictedVms);
   const [cachedImageCount, setCachedImageCount] = useState<number>();
   const [refreshing, setRefreshing] = useState(true);
   const [vmBusy, setVmBusy] = useState<Record<string, string>>({});
@@ -119,11 +126,40 @@ export function App() {
     saveLocalIsos(next);
   }
 
+  useEffect(() => saveRestrictedVms(restrictedIds), [restrictedIds]);
+
+  const lostRestriction = machines.filter(
+    (m) => m.restricted === false && restrictedIds.includes(m.id),
+  );
+
+  function forgetRestricted(vmId: string) {
+    setRestrictedIds((prev) => prev.filter((id) => id !== vmId));
+  }
+
+  function showMachines(list: VM[]) {
+    setMachines(list);
+    setRestrictedIds((prev) => rememberRestricted(prev, list));
+  }
+
+  function openOutbound(target: VM) {
+    setOutboundVm(target);
+    setModal("outbound");
+  }
+
   function syncVmProtection(vmId: string, nextView: View) {
+    setRestrictedIds((prev) =>
+      rememberRestricted(prev, [{ id: vmId, status: nextView.status }]),
+    );
     setMachines((prev) =>
       prev.map((m) =>
         m.id === vmId
-          ? { ...m, status: nextView.status, endpoints: nextView.endpoints }
+          ? {
+              ...m,
+              status: nextView.status,
+              endpoints: nextView.endpoints,
+              restricted: isRestricted(nextView),
+              spares: nextView.spares ?? [],
+            }
           : m,
       ),
     );
@@ -168,8 +204,7 @@ export function App() {
     setError("");
     setTime("");
     try {
-      const list = await api.listVms();
-      setMachines(list);
+      showMachines(await api.listVms());
       stamp();
       void preloadHostInfo();
     } catch (e) {
@@ -397,13 +432,24 @@ export function App() {
       }[action],
     );
     try {
-      const updated = await api.powerVm(targetId, action);
+      const updated = await api.powerVm(
+        targetId,
+        action,
+        restrictedIds.includes(targetId),
+      );
       setMachines((prev) =>
         prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)),
       );
       stamp();
     } catch (e) {
       setError(String(e));
+      if (action === "start" && restrictedIds.includes(targetId)) {
+        // 规则可能是上次刷新之后丢的，重新读取才能显示提醒
+        await api
+          .listVms()
+          .then(showMachines)
+          .catch(() => {});
+      }
     } finally {
       setRowBusy(targetId, "");
     }
@@ -508,16 +554,37 @@ export function App() {
             </div>
           )}
 
+          {activePage === "vms" &&
+            lostRestriction.map((m) => (
+              <div className="warning" role="alert" key={m.id}>
+                <ShieldAlert size={18} />
+                <div>
+                  <strong>「{m.name}」的出站限制已失效</strong>
+                  <p>
+                    它原本只能访问指定的
+                    IP，但现在的网卡没有完整的限制规则，可能直接联网。恢复限制前，HyperDesk
+                    不会启动它。
+                  </p>
+                </div>
+                <div className="warning-actions">
+                  <Button onClick={() => openOutbound(m)}>重新设置</Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => forgetRestricted(m.id)}
+                  >
+                    不再要求限制
+                  </Button>
+                </div>
+              </div>
+            ))}
+
           {activePage === "vms" ? (
             <VmListView
               machines={machines}
               refreshing={refreshing}
               vmBusy={vmBusy}
               onEditConfig={openEditConfig}
-              onOpenOutbound={(target) => {
-                setOutboundVm(target);
-                setModal("outbound");
-              }}
+              onOpenOutbound={openOutbound}
               onCreate={() => openCreate()}
               onPower={handlePower}
               onConnect={handleConnect}
@@ -593,6 +660,9 @@ export function App() {
         loadingHostInfo={loadingHostInfo}
         imagesDir={effectiveImagesDir}
         localIsos={localIsos}
+        requireRestricted={
+          !!editTarget && restrictedIds.includes(editTarget.id)
+        }
         onClose={() => {
           setModal("");
           setEditTarget(undefined);
@@ -619,6 +689,7 @@ export function App() {
         info={deleteInfo}
         onClose={() => setModal("")}
         onDeleted={async () => {
+          if (deleteInfo) forgetRestricted(deleteInfo.id);
           setModal("");
           setDeleteInfo(undefined);
           await refresh();
@@ -644,6 +715,7 @@ export function App() {
           setOutboundVm(undefined);
         }}
         onSyncProtection={syncVmProtection}
+        onCleared={forgetRestricted}
       />
       <UpdateDialog
         open={modal === "update"}

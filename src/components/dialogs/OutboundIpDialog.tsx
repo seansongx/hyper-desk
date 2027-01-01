@@ -42,6 +42,7 @@ type OutboundIpDialogProps = {
   vm?: VM;
   onClose: () => void;
   onSyncProtection: (vmId: string, view: View) => void;
+  onCleared: (vmId: string) => void;
 };
 
 export function OutboundIpDialog({
@@ -49,6 +50,7 @@ export function OutboundIpDialog({
   vm,
   onClose,
   onSyncProtection,
+  onCleared,
 }: OutboundIpDialogProps) {
   const [view, setView] = useState<View>();
   const [draft, setDraft] = useState<string[]>([]);
@@ -128,6 +130,8 @@ export function OutboundIpDialog({
     view?.adapters.reduce((n, a) => n + a.rules.length + a.basic.length, 0) ??
     0;
   const hasPortEndpoints = (view?.endpoints ?? []).some((e) => e.includes(":"));
+  const hasAllPortDraft = draft.some((e) => !e.includes(":"));
+  const spares = isProtected || isBlocked ? (view?.spares ?? []) : [];
   const probeSummary = summarizeProbes(probes);
 
   const portValid = isValidPort(port);
@@ -187,6 +191,7 @@ export function OutboundIpDialog({
         setView(res.view);
         setDraft(res.view.endpoints);
         onSyncProtection(vm.id, res.view);
+        onCleared(vm.id);
         setWriteStatus("已清除并回读确认");
       } else if (action === "apply") {
         setConfirmMode("");
@@ -271,6 +276,17 @@ export function OutboundIpDialog({
                 </div>
               )}
 
+              {spares.length > 0 && (
+                <div className="warning">
+                  <ShieldAlert size={16} />
+                  <span>
+                    未连接的网卡「{spares.join("、")}
+                    」没有限制规则，接上后可以绕过限制直接联网。用不到的话，请在
+                    Hyper-V 管理器中删除。
+                  </span>
+                </div>
+              )}
+
               <div className="endpoint-list">
                 {draft.length > 0 ? (
                   draft.map((ep) => (
@@ -300,6 +316,16 @@ export function OutboundIpDialog({
                   </div>
                 )}
               </div>
+
+              {hasAllPortDraft && (
+                <div className="warning">
+                  <Info size={16} />
+                  <span>
+                    没填端口会放行该 IP
+                    的全部端口。如果它是宿主机或路由器，域名查询可能不经过代理，建议填写代理端口。
+                  </span>
+                </div>
+              )}
 
               <form
                 onSubmit={(e) => {

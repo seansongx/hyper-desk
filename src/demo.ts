@@ -316,6 +316,9 @@ const summary = (vm: MockVm) => ({
   isoPath: vm.isoPath ?? "",
   status: vm.endpoints.length ? "protected" : "open",
   endpoints: [...vm.endpoints],
+  currentSwitch: vm.switches[0] ?? "",
+  restricted: vm.endpoints.length > 0,
+  spares: [],
 });
 
 function protectedDisks(excludeId: string): Set<string> {

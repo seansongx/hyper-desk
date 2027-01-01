@@ -21,6 +21,7 @@ type EditVmDialogProps = {
   loadingHostInfo?: boolean;
   imagesDir: string;
   localIsos?: LocalIsoRecord[];
+  requireRestricted?: boolean;
   onClose: () => void;
   onSaved: (vm: VM, switchChanged: boolean) => Promise<void>;
   onManageImages?: () => void;
@@ -33,6 +34,7 @@ export function EditVmDialog({
   loadingHostInfo = false,
   imagesDir,
   localIsos = [],
+  requireRestricted = false,
   onClose,
   onSaved,
   onManageImages,
@@ -56,14 +58,14 @@ export function EditVmDialog({
     setDynamicMemory(Boolean(vm.dynamicMemory));
     setNestedVirtualization(Boolean(vm.nestedVirtualization));
     setTpmEnabled(vm.generation === 2 ? Boolean(vm.tpmEnabled) : false);
-    setSwitchName(vm.switches[0] ?? "");
+    setSwitchName(vm.currentSwitch ?? vm.switches[0] ?? "");
     setIsoPath(vm.isoPath ?? "");
     setError("");
   }, [open, vm]);
 
   const isRunning = !!vm && vm.state !== "Off";
   const isGen2 = vm?.generation === 2;
-  const currentSwitch = vm?.switches[0] ?? "";
+  const currentSwitch = vm?.currentSwitch ?? vm?.switches[0] ?? "";
   const switchOptions = hostInfo?.switches ?? [];
   const hasCurrentSwitch =
     !switchName || switchOptions.some((s) => s.name === switchName);
@@ -88,7 +90,7 @@ export function EditVmDialog({
     }
     setSubmitting(true);
     try {
-      const updated = await api.updateVm(vm.id, {
+      const spec = {
         name: trimmedName,
         cpu: cpuNum,
         memoryGb: memNum,
@@ -97,7 +99,8 @@ export function EditVmDialog({
         tpmEnabled: isGen2 ? tpmEnabled : false,
         switchName,
         isoPath: isoPath.trim(),
-      });
+      };
+      const updated = await api.updateVm(vm.id, spec, requireRestricted);
       await onSaved(updated, switchName !== currentSwitch);
     } catch (e) {
       setError(String(e));
