@@ -255,6 +255,18 @@ async fn check_app_update(updates: State<'_, UpdateManager>) -> Reply {
 }
 
 #[tauri::command]
+async fn download_app_update(app: tauri::AppHandle, updates: State<'_, UpdateManager>) -> Reply {
+    let manager = updates.inner().clone();
+    worker(move || updater::download_update(app, &manager)).await
+}
+
+#[tauri::command]
+async fn defer_app_update(updates: State<'_, UpdateManager>) -> Reply {
+    let manager = updates.inner().clone();
+    worker(move || updater::defer_update(&manager)).await
+}
+
+#[tauri::command]
 async fn install_app_update(app: tauri::AppHandle, updates: State<'_, UpdateManager>) -> Reply {
     let manager = updates.inner().clone();
     worker(move || updater::install_update(app, &manager)).await
@@ -266,6 +278,10 @@ async fn open_release_page(url: Option<String>) -> Reply {
 }
 
 fn main() {
+    if updater::try_apply_pending_on_startup() {
+        return;
+    }
+
     tauri::Builder::default()
         .manage(PlanStore::default())
         .manage(DownloadManager::default())
@@ -291,6 +307,8 @@ fn main() {
             pick_local_iso,
             inspect_local_isos,
             check_app_update,
+            download_app_update,
+            defer_app_update,
             install_app_update,
             open_release_page,
             read_rules,

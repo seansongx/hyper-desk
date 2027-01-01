@@ -14,7 +14,7 @@ test("settings displays version and checks GitHub updates without a disable togg
   await expect(page.getByText("已是最新版本")).toBeVisible();
 });
 
-test("available GitHub release appears in header and updates through dialog", async ({
+test("available GitHub release auto-downloads, prompts when ready, supports deferring and restarting", async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -38,17 +38,30 @@ test("available GitHub release appears in header and updates through dialog", as
   });
 
   await page.goto("/");
-  const headerBtn = page.getByRole("button", { name: "发现新版本 v0.2.0" });
-  await expect(headerBtn).toBeVisible();
-  await headerBtn.click();
 
-  const dialog = page.getByRole("dialog", { name: "发现新版本" });
+  // Auto-download completes and prompts the user that the new version is ready.
+  const dialog = page.getByRole("dialog", { name: "新版本已准备就绪" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("v0.1.0");
   await expect(dialog).toContainText("v0.2.0");
   await expect(dialog).toContainText("便携版自动替换");
   await expect(dialog).toContainText("新增自动更新支持");
 
-  await dialog.getByRole("button", { name: "立即更新" }).click();
+  // Choosing "稍后（下次启动安装）" defers installation and keeps the header ready button.
+  await dialog.getByRole("button", { name: "稍后（下次启动安装）" }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.getByRole("button", { name: "设置" }).click();
+  await expect(
+    page.getByText("新版本 v0.2.0 已就绪（下次启动自动安装）"),
+  ).toBeVisible();
+
+  const headerBtn = page.getByRole("button", { name: "重启安装 v0.2.0" });
+  await expect(headerBtn).toBeVisible();
+  await headerBtn.click();
+
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("已计划在下次启动时自动安装");
+  await dialog.getByRole("button", { name: "立即重启安装" }).click();
   await expect(dialog).toContainText("正在重启应用以完成更新");
 });

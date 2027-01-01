@@ -343,12 +343,24 @@ function protectedDisks(excludeId: string): Set<string> {
   return set;
 }
 
+let demoUpdateDeferred = false;
+let demoUpdateReadyVersion = "";
+
 export async function mock(cmd: string, args: Record<string, unknown>) {
   if (cmd === "check_app_update") {
     const injected = (
       window as { __DEMO_UPDATE_INFO__?: Record<string, unknown> }
     ).__DEMO_UPDATE_INFO__;
-    if (injected) return injected;
+    if (injected) {
+      const latestVersion = String(injected.latestVersion ?? "");
+      return {
+        ready:
+          Boolean(injected.ready) ||
+          (latestVersion !== "" && demoUpdateReadyVersion === latestVersion),
+        deferred: Boolean(injected.deferred) || demoUpdateDeferred,
+        ...injected,
+      };
+    }
     return {
       currentVersion: "0.1.0",
       latestVersion: "0.1.0",
@@ -362,9 +374,15 @@ export async function mock(cmd: string, args: Record<string, unknown>) {
       assetName: "",
       assetKind: "",
       assetSize: 0,
+      ready: false,
+      deferred: false,
     };
   }
-  if (cmd === "install_app_update") {
+  if (cmd === "download_app_update") {
+    const injected = (
+      window as { __DEMO_UPDATE_INFO__?: Record<string, unknown> }
+    ).__DEMO_UPDATE_INFO__;
+    const version = String(injected?.latestVersion ?? "0.2.0");
     const emit = (detail: Record<string, unknown>) =>
       window.dispatchEvent(
         new CustomEvent("demo-app-update-progress", { detail }),
@@ -376,7 +394,7 @@ export async function mock(cmd: string, args: Record<string, unknown>) {
       speed: 2_400_000,
       percent: 50,
     });
-    await new Promise((r) => setTimeout(r, 80));
+    await new Promise((r) => setTimeout(r, 60));
     emit({
       stage: "verifying",
       downloaded: 2_400_000,
@@ -384,7 +402,26 @@ export async function mock(cmd: string, args: Record<string, unknown>) {
       speed: 0,
       percent: 100,
     });
-    await new Promise((r) => setTimeout(r, 80));
+    await new Promise((r) => setTimeout(r, 60));
+    demoUpdateReadyVersion = version;
+    emit({
+      stage: "ready",
+      downloaded: 2_400_000,
+      total: 2_400_000,
+      speed: 0,
+      percent: 100,
+    });
+    return { ready: true, version, deferred: demoUpdateDeferred };
+  }
+  if (cmd === "defer_app_update") {
+    demoUpdateDeferred = true;
+    return { deferred: true, version: demoUpdateReadyVersion || "0.2.0" };
+  }
+  if (cmd === "install_app_update") {
+    const emit = (detail: Record<string, unknown>) =>
+      window.dispatchEvent(
+        new CustomEvent("demo-app-update-progress", { detail }),
+      );
     emit({
       stage: "installing",
       downloaded: 2_400_000,

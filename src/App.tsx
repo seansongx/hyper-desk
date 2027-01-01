@@ -1,5 +1,12 @@
-import { useEffect, useState } from "react";
-import { Download, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  Download,
+  Loader2,
+  RefreshCw,
+  RotateCw,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ImagesView } from "@/components/ImagesView";
 import { NavSidebar } from "@/components/NavSidebar";
@@ -61,11 +68,16 @@ export function App() {
 
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo>();
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [updateReady, setUpdateReady] = useState(false);
+  const [updateDeferred, setUpdateDeferred] = useState(false);
   const [updateError, setUpdateError] = useState("");
   const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress>();
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [restartingForUpdate, setRestartingForUpdate] = useState(false);
   const [installError, setInstallError] = useState("");
+  const downloadingVersionRef = useRef("");
+  const promptedVersionRef = useRef("");
 
   const needsAccess = !machines.length && isAccessDeniedError(error);
   const effectiveVmPath = resolveVmBasePath(settings, hostInfo);
@@ -171,6 +183,47 @@ export function App() {
     void refresh();
   }, []);
 
+  async function startBackgroundDownload(info: AppUpdateInfo, manual = false) {
+    if (!info.hasUpdate || !info.assetName) return;
+    if (downloadingVersionRef.current === info.latestVersion) return;
+
+    downloadingVersionRef.current = info.latestVersion;
+    setDownloadingUpdate(true);
+    setInstallError("");
+    if (manual) setUpdateError("");
+    setUpdateProgress({
+      stage: "downloading",
+      downloaded: 0,
+      total: info.assetSize,
+      speed: 0,
+      percent: 0,
+    });
+
+    try {
+      const res = await api.downloadAppUpdate();
+      if (res.ready) {
+        setUpdateReady(true);
+        setUpdateDeferred(Boolean(res.deferred));
+        setUpdateError("");
+        setInstallError("");
+        if (manual || promptedVersionRef.current !== info.latestVersion) {
+          promptedVersionRef.current = info.latestVersion;
+          setModal("update");
+        }
+      }
+    } catch (e) {
+      setUpdateProgress(undefined);
+      if (manual) {
+        const msg = String(e);
+        setInstallError(msg);
+        setUpdateError(msg);
+      }
+    } finally {
+      downloadingVersionRef.current = "";
+      setDownloadingUpdate(false);
+    }
+  }
+
   async function checkUpdate(manual = false) {
     setCheckingUpdate(true);
     if (manual) setUpdateError("");
@@ -178,6 +231,28 @@ export function App() {
       const info = await api.checkAppUpdate();
       setUpdateInfo(info);
       setUpdateError("");
+
+      if (info.hasUpdate && info.assetName) {
+        if (info.ready) {
+          setUpdateReady(true);
+          setUpdateDeferred(Boolean(info.deferred));
+          if (
+            manual ||
+            (!info.deferred &&
+              promptedVersionRef.current !== info.latestVersion)
+          ) {
+            promptedVersionRef.current = info.latestVersion;
+            setModal("update");
+          }
+        } else {
+          setUpdateReady(false);
+          setUpdateDeferred(false);
+          void startBackgroundDownload(info, manual);
+        }
+      } else {
+        setUpdateReady(false);
+        setUpdateDeferred(false);
+      }
     } catch (e) {
       if (manual) {
         setUpdateError(String(e));
@@ -196,6 +271,9 @@ export function App() {
     void api
       .onAppUpdateProgress((progress) => {
         setUpdateProgress(progress);
+        if (progress.stage === "ready") {
+          setUpdateReady(true);
+        }
       })
       .then((unlisten) => {
         dispose = unlisten;
@@ -205,15 +283,27 @@ export function App() {
     };
   }, []);
 
+  async function handleDeferUpdate() {
+    setModal("");
+    setInstallError("");
+    if (!updateReady) return;
+    try {
+      await api.deferAppUpdate();
+      setUpdateDeferred(true);
+    } catch {
+      // Keep silent when deferring
+    }
+  }
+
   async function handleInstallUpdate() {
     setInstallError("");
     setInstallingUpdate(true);
     setUpdateProgress({
-      stage: "downloading",
-      downloaded: 0,
-      total: updateInfo?.assetSize ?? 0,
+      stage: "installing",
+      downloaded: updateInfo?.assetSize ?? 100,
+      total: updateInfo?.assetSize ?? 100,
       speed: 0,
-      percent: 0,
+      percent: 100,
     });
     try {
       const res = await api.installAppUpdate();
@@ -348,14 +438,25 @@ export function App() {
           <small>{isDemoMode ? "模拟环境 · 不写入宿主机" : headerStatus}</small>
           {updateInfo?.hasUpdate && (
             <Button
+              variant={updateReady ? "default" : "outline"}
               className="update-header-btn"
               onClick={() => {
                 setInstallError("");
                 setModal("update");
               }}
             >
-              <Download size={15} />
-              发现新版本 v{updateInfo.latestVersion}
+              {updateReady ? (
+                <RotateCw size={15} />
+              ) : downloadingUpdate ? (
+                <Loader2 size={15} className="animate-spin" />
+              ) : (
+                <Download size={15} />
+              )}
+              {updateReady
+                ? `重启安装 v${updateInfo.latestVersion}`
+                : downloadingUpdate
+                  ? `下载新版本 v${updateInfo.latestVersion}${typeof updateProgress?.percent === "number" ? ` (${Math.round(updateProgress.percent)}%)` : ""}`
+                  : `发现新版本 v${updateInfo.latestVersion}`}
             </Button>
           )}
           <Button
@@ -445,6 +546,9 @@ export function App() {
               onSave={handleSaveSettings}
               updateInfo={updateInfo}
               checkingUpdate={checkingUpdate}
+              downloadingUpdate={downloadingUpdate}
+              updateReady={updateReady}
+              updateDeferred={updateDeferred}
               updateError={updateError}
               onCheckUpdate={() => void checkUpdate(true)}
               onOpenUpdateDialog={() => {
@@ -545,12 +649,19 @@ export function App() {
         open={modal === "update"}
         info={updateInfo}
         progress={updateProgress}
+        downloading={downloadingUpdate}
+        ready={updateReady}
+        deferred={updateDeferred}
         installing={installingUpdate}
         restarting={restartingForUpdate}
         error={installError}
         onClose={() => {
           setModal("");
           setInstallError("");
+        }}
+        onDefer={() => void handleDeferUpdate()}
+        onDownload={() => {
+          if (updateInfo) void startBackgroundDownload(updateInfo, true);
         }}
         onInstall={() => void handleInstallUpdate()}
         onOpenReleasePage={handleOpenReleasePage}

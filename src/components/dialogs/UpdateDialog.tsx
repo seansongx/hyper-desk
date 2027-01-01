@@ -1,8 +1,10 @@
 import {
   ArrowRight,
+  CheckCircle2,
   Download,
   ExternalLink,
   Loader2,
+  RotateCw,
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
@@ -22,10 +24,15 @@ type UpdateDialogProps = {
   open: boolean;
   info?: AppUpdateInfo;
   progress?: AppUpdateProgress;
+  downloading: boolean;
+  ready: boolean;
+  deferred: boolean;
   installing: boolean;
   restarting: boolean;
   error: string;
   onClose: () => void;
+  onDefer: () => void;
+  onDownload: () => void;
   onInstall: () => void;
   onOpenReleasePage: (url?: string) => void;
 };
@@ -51,46 +58,73 @@ function assetKindLabel(kind: AppUpdateInfo["assetKind"]): string {
 
 function stageLabel(progress?: AppUpdateProgress): string {
   if (!progress) return "正在准备更新…";
-  if (progress.stage === "verifying") return "正在校验 SHA-256 完整性…";
+  if (progress.stage === "verifying") return "正在校验签名与 SHA-256 完整性…";
   if (progress.stage === "installing") return "正在启动安装程序并准备重启应用…";
+  if (progress.stage === "ready") return "新版本已下载并校验完成";
   const pct =
     typeof progress.percent === "number"
       ? `${Math.round(progress.percent)}%`
       : "下载中";
   const speed = progress.speed > 0 ? ` · ${formatBytes(progress.speed)}/s` : "";
-  return `正在下载更新包（${pct}${speed}）`;
+  return `正在后台下载更新包（${pct}${speed}）`;
 }
 
 export function UpdateDialog({
   open,
   info,
   progress,
+  downloading,
+  ready,
+  deferred,
   installing,
   restarting,
   error,
   onClose,
+  onDefer,
+  onDownload,
   onInstall,
   onOpenReleasePage,
 }: UpdateDialogProps) {
-  const canInstall = Boolean(info?.assetName) && !installing && !restarting;
+  const busyInstalling = installing || restarting;
+  const canInstall = ready && !busyInstalling;
+  const canDownload =
+    Boolean(info?.assetName) && !downloading && !busyInstalling;
   const publishedDate = info?.publishedAt ? info.publishedAt.slice(0, 10) : "";
+
+  const title = ready
+    ? "新版本已准备就绪"
+    : downloading
+      ? "正在下载新版本"
+      : "发现新版本";
+
+  const description = ready
+    ? `HyperDesk v${info?.latestVersion ?? ""} 已下载并校验完成，是否立即重启并安装？`
+    : info?.releaseName || `HyperDesk v${info?.latestVersion ?? ""}`;
 
   return (
     <Dialog
       open={open}
       onOpenChange={(v) => {
-        if (!v && !installing) onClose();
+        if (!v && !busyInstalling) {
+          if (ready) {
+            onDefer();
+          } else {
+            onClose();
+          }
+        }
       }}
     >
       <DialogContent className="update-dialog">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Sparkles size={18} className="text-[var(--primary)]" />
-            发现新版本
+            {ready ? (
+              <CheckCircle2 size={18} className="text-[var(--primary)]" />
+            ) : (
+              <Sparkles size={18} className="text-[var(--primary)]" />
+            )}
+            {title}
           </DialogTitle>
-          <DialogDescription>
-            {info?.releaseName || `HyperDesk v${info?.latestVersion ?? ""}`}
-          </DialogDescription>
+          <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
 
         {info && (
@@ -108,6 +142,7 @@ export function UpdateDialog({
               {info.assetSize > 0 && (
                 <span>更新包：{formatBytes(info.assetSize)}</span>
               )}
+              {ready && deferred && <span>已计划在下次启动时自动安装</span>}
             </div>
           </div>
         )}
@@ -119,7 +154,7 @@ export function UpdateDialog({
           </div>
         )}
 
-        {(installing || restarting) && (
+        {(downloading || busyInstalling) && (
           <div className="update-progress">
             <div className="update-progress-head">
               <span className="flex items-center gap-2">
@@ -156,22 +191,51 @@ export function UpdateDialog({
           >
             <ExternalLink size={14} />在 GitHub 查看
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={installing}
-            onClick={onClose}
-          >
-            稍后
-          </Button>
-          <Button type="button" disabled={!canInstall} onClick={onInstall}>
-            {installing ? (
-              <Loader2 size={15} className="animate-spin" />
-            ) : (
-              <Download size={15} />
-            )}
-            {restarting ? "正在重启…" : installing ? "正在更新…" : "立即更新"}
-          </Button>
+          {ready ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busyInstalling}
+                onClick={onDefer}
+              >
+                稍后（下次启动安装）
+              </Button>
+              <Button type="button" disabled={!canInstall} onClick={onInstall}>
+                {busyInstalling ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : (
+                  <RotateCw size={15} />
+                )}
+                {restarting
+                  ? "正在重启…"
+                  : installing
+                    ? "正在安装…"
+                    : "立即重启安装"}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busyInstalling}
+                onClick={onClose}
+              >
+                {downloading ? "后台下载" : "稍后"}
+              </Button>
+              {!downloading && (
+                <Button
+                  type="button"
+                  disabled={!canDownload}
+                  onClick={onDownload}
+                >
+                  <Download size={15} />
+                  下载更新
+                </Button>
+              )}
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

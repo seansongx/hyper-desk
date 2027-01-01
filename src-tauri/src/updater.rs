@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{
     cmp::Ordering,
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -20,6 +20,14 @@ const RELEASES_API_URL: &str = "https://api.github.com/repos/seansongx/hyper-des
 const RELEASES_PAGE_URL: &str = "https://github.com/seansongx/hyper-desk/releases";
 const CHECKSUMS_FILE: &str = "SHA256SUMS.txt";
 const CHECKSUMS_SIG_FILE: &str = "SHA256SUMS.txt.sig";
+const PENDING_MANIFEST_FILE: &str = "pending-update.json";
+const APPLY_SCRIPT_FILE: &str = "apply-update.ps1";
+const APPLY_LOG_FILE: &str = "apply-update.log";
+const MAX_STARTUP_APPLY_ATTEMPTS: u64 = 2;
+
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+
 // Minisign public key (Tauri signer format). The private key lives only in
 // the TAURI_SIGNING_PRIVATE_KEY GitHub Actions secret.
 const UPDATE_PUBLIC_KEY: &str = include_str!("../updater.pub");
@@ -169,6 +177,56 @@ $targetPid = [int]$env:UPD_PID
 $src = $env:UPD_SRC
 $target = $env:UPD_TARGET
 $kind = $env:UPD_KIND
+$logPath = $env:UPD_LOG
+
+function Write-UpdateLog {
+    param([string]$Message)
+    if ([string]::IsNullOrWhiteSpace($logPath)) { return }
+    try {
+        $stamp = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+        Add-Content -LiteralPath $logPath -Value "[$stamp] $Message" -Encoding UTF8
+    } catch {}
+}
+
+function Resolve-LaunchPath {
+    param([string]$Preferred)
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($Preferred)) {
+        $candidates += $Preferred
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+        $candidates += (Join-Path $env:ProgramFiles 'HyperDesk\hyper-desk.exe')
+    }
+    if (-not [string]::IsNullOrWhiteSpace(${env:ProgramFiles(x86)})) {
+        $candidates += (Join-Path ${env:ProgramFiles(x86)} 'HyperDesk\hyper-desk.exe')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $candidates += (Join-Path $env:LOCALAPPDATA 'HyperDesk\hyper-desk.exe')
+        $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\HyperDesk\hyper-desk.exe')
+    }
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
+function Start-HyperDesk {
+    param([string]$ExePath)
+    if ([string]::IsNullOrWhiteSpace($ExePath) -or -not (Test-Path -LiteralPath $ExePath)) {
+        Write-UpdateLog "Relaunch skipped: executable not found ($ExePath)"
+        return
+    }
+    $workDir = Split-Path -Parent $ExePath
+    Write-UpdateLog "Relaunching: $ExePath (cwd: $workDir)"
+    $started = Start-Process -FilePath $ExePath -WorkingDirectory $workDir -PassThru
+    if ($null -ne $started) {
+        Write-UpdateLog "Relaunched PID: $($started.Id)"
+    }
+}
+
+Write-UpdateLog "Start apply: kind=$kind pid=$targetPid src=$src target=$target"
 
 $deadline = (Get-Date).AddSeconds(30)
 while ((Get-Date) -lt $deadline) {
@@ -176,52 +234,61 @@ while ((Get-Date) -lt $deadline) {
     if ($null -eq $proc) { break }
     Start-Sleep -Milliseconds 250
 }
+Start-Sleep -Milliseconds 600
 
-if ($kind -eq 'portable') {
-    $bak = "$target.bak"
-    $updated = $false
-    for ($i = 0; $i -lt 10; $i++) {
-        try {
-            if (Test-Path -LiteralPath $bak) {
-                Remove-Item -LiteralPath $bak -Force
-            }
-            if (Test-Path -LiteralPath $target) {
-                Move-Item -LiteralPath $target -Destination $bak -Force
-            }
+try {
+    if ($kind -eq 'portable') {
+        $bak = "$target.bak"
+        $updated = $false
+        for ($i = 0; $i -lt 20; $i++) {
             try {
-                Move-Item -LiteralPath $src -Destination $target -Force
-            } catch {
                 if (Test-Path -LiteralPath $bak) {
-                    Move-Item -LiteralPath $bak -Destination $target -Force
+                    Remove-Item -LiteralPath $bak -Force
                 }
-                throw
+                if (Test-Path -LiteralPath $target) {
+                    Move-Item -LiteralPath $target -Destination $bak -Force
+                }
+                try {
+                    Copy-Item -LiteralPath $src -Destination $target -Force
+                } catch {
+                    if (Test-Path -LiteralPath $bak) {
+                        Move-Item -LiteralPath $bak -Destination $target -Force
+                    }
+                    throw
+                }
+                if (Test-Path -LiteralPath $bak) {
+                    Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
+                }
+                Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue
+                $updated = $true
+                break
+            } catch {
+                Write-UpdateLog "Portable replace attempt $($i + 1) failed: $($_.Exception.Message)"
+                Start-Sleep -Milliseconds 500
             }
-            if (Test-Path -LiteralPath $bak) {
-                Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
-            }
-            $updated = $true
-            break
-        } catch {
-            Start-Sleep -Milliseconds 500
         }
-    }
-    if ($updated -and (Test-Path -LiteralPath $target)) {
-        Start-Process -FilePath $target | Out-Null
-    }
-} elseif ($kind -eq 'nsis') {
-    Start-Process -FilePath $src -ArgumentList '/S' -Wait | Out-Null
-    if (Test-Path -LiteralPath $target) {
-        Start-Process -FilePath $target | Out-Null
+        Write-UpdateLog "Portable replace result: updated=$updated"
+    } elseif ($kind -eq 'nsis') {
+        Write-UpdateLog "Running NSIS installer silently: $src /S"
+        $installer = Start-Process -FilePath $src -ArgumentList '/S' -WorkingDirectory $env:TEMP -Wait -PassThru
+        Write-UpdateLog "NSIS installer exited with code $($installer.ExitCode)"
+        Start-Sleep -Milliseconds 500
+    } elseif ($kind -eq 'msi') {
+        Write-UpdateLog "Running MSI installer: $src"
+        $installer = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $src, '/passive', '/norestart') -WorkingDirectory $env:TEMP -Wait -PassThru
+        Write-UpdateLog "MSI installer exited with code $($installer.ExitCode)"
+        Start-Sleep -Milliseconds 500
     } else {
-        $fallback = Join-Path $env:ProgramFiles 'HyperDesk\hyper-desk.exe'
-        if (Test-Path -LiteralPath $fallback) {
-            Start-Process -FilePath $fallback | Out-Null
-        }
+        Write-UpdateLog "Unknown update kind: $kind"
     }
-} elseif ($kind -eq 'msi') {
-    Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $src, '/passive') -Wait | Out-Null
-    if (Test-Path -LiteralPath $target) {
-        Start-Process -FilePath $target | Out-Null
+} catch {
+    Write-UpdateLog "Apply failed: $($_.Exception.Message)"
+} finally {
+    try {
+        $launchPath = Resolve-LaunchPath $target
+        Start-HyperDesk $launchPath
+    } catch {
+        Write-UpdateLog "Relaunch failed: $($_.Exception.Message)"
     }
 }
 "#;
@@ -255,6 +322,18 @@ struct UpdatePlan {
     verification: VerificationUrls,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingUpdate {
+    version: String,
+    asset_name: String,
+    asset_kind: String,
+    file_path: PathBuf,
+    checksums_b64: String,
+    signature_b64: String,
+    install_on_next_launch: bool,
+    attempts: u64,
+}
+
 struct DownloadResult {
     sha256: String,
     checksums: Vec<u8>,
@@ -264,12 +343,26 @@ struct DownloadResult {
 #[derive(Default)]
 struct UpdateState {
     latest_plan: Option<UpdatePlan>,
+    staged: Option<PendingUpdate>,
+    downloading: bool,
     installing: bool,
 }
 
 #[derive(Clone, Default)]
 pub struct UpdateManager {
     state: Arc<Mutex<UpdateState>>,
+}
+
+struct DownloadGuard {
+    manager: UpdateManager,
+}
+
+impl Drop for DownloadGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.manager.state.lock() {
+            guard.downloading = false;
+        }
+    }
 }
 
 struct InstallGuard {
@@ -282,6 +375,247 @@ impl Drop for InstallGuard {
             guard.installing = false;
         }
     }
+}
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+struct Sha256 {
+    state: [u32; 8],
+    buffer: [u8; 64],
+    buffer_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            buffer: [0u8; 64],
+            buffer_len: 0,
+            total_len: 0,
+        }
+    }
+
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            let j = i * 4;
+            w[i] = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(h);
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buffer_len > 0 {
+            let need = 64 - self.buffer_len;
+            if data.len() < need {
+                self.buffer[self.buffer_len..self.buffer_len + data.len()].copy_from_slice(data);
+                self.buffer_len += data.len();
+                return;
+            }
+            self.buffer[self.buffer_len..64].copy_from_slice(&data[..need]);
+            let block = self.buffer;
+            Self::compress(&mut self.state, &block);
+            self.buffer_len = 0;
+            data = &data[need..];
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            Self::compress(&mut self.state, &block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buffer[..data.len()].copy_from_slice(data);
+            self.buffer_len = data.len();
+        }
+    }
+
+    fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.update(&[0x80]);
+        if self.buffer_len > 56 {
+            let zeros = [0u8; 64];
+            let pad = 64 - self.buffer_len;
+            self.update(&zeros[..pad]);
+        }
+        let zeros = [0u8; 56];
+        let pad = 56 - self.buffer_len;
+        if pad > 0 {
+            self.update(&zeros[..pad]);
+        }
+        self.update(&bit_len.to_be_bytes());
+
+        let mut out = String::with_capacity(64);
+        for word in self.state {
+            out.push_str(&format!("{word:08x}"));
+        }
+        out
+    }
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path).map_err(|e| format!("读取更新文件失败：{e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("计算更新包哈希失败：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize_hex())
+}
+
+fn update_storage_dir() -> PathBuf {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let dir = PathBuf::from(local).join("HyperDesk").join("updates");
+        if !dir.as_os_str().is_empty() {
+            return dir;
+        }
+    }
+    std::env::temp_dir().join("HyperDesk-update")
+}
+
+fn pending_manifest_path(storage_dir: &Path) -> PathBuf {
+    storage_dir.join(PENDING_MANIFEST_FILE)
+}
+
+fn read_pending_manifest(storage_dir: &Path) -> Option<PendingUpdate> {
+    let raw = fs::read_to_string(pending_manifest_path(storage_dir)).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let version = val["version"].as_str()?.trim().to_owned();
+    let asset_name = val["assetName"].as_str()?.trim().to_owned();
+    let asset_kind = val["assetKind"].as_str()?.trim().to_owned();
+    let file_path = PathBuf::from(val["filePath"].as_str()?.trim());
+    let checksums_b64 = val["checksumsB64"].as_str()?.trim().to_owned();
+    let signature_b64 = val["signatureB64"].as_str()?.trim().to_owned();
+    if version.is_empty()
+        || asset_name.is_empty()
+        || asset_kind.is_empty()
+        || file_path.as_os_str().is_empty()
+        || checksums_b64.is_empty()
+        || signature_b64.is_empty()
+    {
+        return None;
+    }
+    Some(PendingUpdate {
+        version,
+        asset_name,
+        asset_kind,
+        file_path,
+        checksums_b64,
+        signature_b64,
+        install_on_next_launch: val["installOnNextLaunch"].as_bool().unwrap_or(false),
+        attempts: val["attempts"].as_u64().unwrap_or(0),
+    })
+}
+
+fn write_pending_manifest(storage_dir: &Path, pending: &PendingUpdate) -> Result<(), String> {
+    fs::create_dir_all(storage_dir).map_err(|e| format!("创建更新目录失败：{e}"))?;
+    let payload = json!({
+        "version": pending.version,
+        "assetName": pending.asset_name,
+        "assetKind": pending.asset_kind,
+        "filePath": pending.file_path.to_string_lossy(),
+        "checksumsB64": pending.checksums_b64,
+        "signatureB64": pending.signature_b64,
+        "installOnNextLaunch": pending.install_on_next_launch,
+        "attempts": pending.attempts,
+    });
+    let text =
+        serde_json::to_string_pretty(&payload).map_err(|e| format!("序列化更新状态失败：{e}"))?;
+    fs::write(pending_manifest_path(storage_dir), text)
+        .map_err(|e| format!("保存更新状态失败：{e}"))
+}
+
+fn clear_pending_update(storage_dir: &Path) {
+    if let Some(pending) = read_pending_manifest(storage_dir) {
+        let _ = fs::remove_file(&pending.file_path);
+        if let Some(parent) = pending.file_path.parent() {
+            if parent.starts_with(storage_dir) && parent != storage_dir {
+                let _ = fs::remove_dir_all(parent);
+            }
+        }
+    }
+    let _ = fs::remove_file(pending_manifest_path(storage_dir));
+}
+
+fn verify_staged_update(pending: &PendingUpdate) -> Result<(), String> {
+    if !pending.file_path.is_file() {
+        return Err("已下载的更新文件不存在，请重新下载".into());
+    }
+    let checksums = BASE64
+        .decode(pending.checksums_b64.trim())
+        .map_err(|_| "已缓存的校验文件格式无效".to_owned())?;
+    let signature = BASE64
+        .decode(pending.signature_b64.trim())
+        .map_err(|_| "已缓存的签名格式无效".to_owned())?;
+    let actual_sha256 = sha256_file(&pending.file_path)?;
+    verify_download(
+        &DownloadResult {
+            sha256: actual_sha256,
+            checksums,
+            signature,
+        },
+        &pending.asset_name,
+        &pending.version,
+    )
 }
 
 fn parse_semver(raw: &str) -> Option<SemVer> {
@@ -691,13 +1025,106 @@ fn verify_download(
     Ok(())
 }
 
+fn spawn_apply_script(
+    storage_dir: &Path,
+    src_path: &Path,
+    target_exe: &Path,
+    kind: &str,
+) -> Result<(), String> {
+    fs::create_dir_all(storage_dir).map_err(|e| format!("创建更新目录失败：{e}"))?;
+    let script_path = storage_dir.join(APPLY_SCRIPT_FILE);
+    let log_path = storage_dir.join(APPLY_LOG_FILE);
+
+    // Write with UTF-8 BOM so Windows PowerShell 5.1 parses UTF-8 reliably.
+    let mut script_bytes = vec![0xEF, 0xBB, 0xBF];
+    script_bytes.extend_from_slice(APPLY_UPDATE_SCRIPT.as_bytes());
+    fs::write(&script_path, script_bytes).map_err(|e| format!("写入更新脚本失败：{e}"))?;
+
+    let ps_exe = PathBuf::from(std::env::var_os("SystemRoot").ok_or("缺少 Windows 系统路径")?)
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+
+    Command::new(ps_exe)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .current_dir(std::env::temp_dir())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&script_path)
+        .env("UPD_PID", std::process::id().to_string())
+        .env("UPD_SRC", src_path)
+        .env("UPD_TARGET", target_exe)
+        .env("UPD_KIND", kind)
+        .env("UPD_LOG", &log_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("启动更新安装程序失败：{e}"))?;
+
+    Ok(())
+}
+
+/// Called once at the very beginning of `main()`. If the user previously chose
+/// "Install later" and a verified newer update package is waiting on disk,
+/// spawns the installer helper and returns `true` so `main()` exits immediately.
+pub fn try_apply_pending_on_startup() -> bool {
+    if cfg!(debug_assertions) {
+        return false;
+    }
+    let storage_dir = update_storage_dir();
+    let Some(mut pending) = read_pending_manifest(&storage_dir) else {
+        return false;
+    };
+
+    if !is_newer_version(CURRENT_VERSION, &pending.version) {
+        clear_pending_update(&storage_dir);
+        return false;
+    }
+
+    if !pending.install_on_next_launch {
+        return false;
+    }
+
+    if pending.attempts >= MAX_STARTUP_APPLY_ATTEMPTS {
+        pending.install_on_next_launch = false;
+        let _ = write_pending_manifest(&storage_dir, &pending);
+        return false;
+    }
+
+    if verify_staged_update(&pending).is_err() {
+        clear_pending_update(&storage_dir);
+        return false;
+    }
+
+    let Ok(current_exe) = std::env::current_exe() else {
+        return false;
+    };
+
+    pending.attempts += 1;
+    let _ = write_pending_manifest(&storage_dir, &pending);
+
+    spawn_apply_script(
+        &storage_dir,
+        &pending.file_path,
+        &current_exe,
+        &pending.asset_kind,
+    )
+    .is_ok()
+}
+
 pub fn check_update(manager: &UpdateManager) -> Reply {
     let install_kind = current_install_kind();
+    let storage_dir = update_storage_dir();
     let body = fetch_release_json(RELEASES_API_URL)?;
 
     if body["noReleases"].as_bool() == Some(true) {
         if let Ok(mut guard) = manager.state.lock() {
             guard.latest_plan = None;
+            guard.staged = None;
         }
         return Ok(json!({
             "currentVersion": CURRENT_VERSION,
@@ -712,6 +1139,8 @@ pub fn check_update(manager: &UpdateManager) -> Reply {
             "assetName": "",
             "assetKind": "",
             "assetSize": 0,
+            "ready": false,
+            "deferred": false,
         }));
     }
 
@@ -747,6 +1176,27 @@ pub fn check_update(manager: &UpdateManager) -> Reply {
         None => (String::new(), String::new(), 0),
     };
 
+    let mut ready = false;
+    let mut deferred = false;
+    let mut valid_staged = None;
+
+    if has_update {
+        if let Some(pending) = read_pending_manifest(&storage_dir) {
+            if pending.version == latest_version
+                && pending.asset_name.eq_ignore_ascii_case(&asset_name)
+                && verify_staged_update(&pending).is_ok()
+            {
+                ready = true;
+                deferred = pending.install_on_next_launch;
+                valid_staged = Some(pending);
+            }
+        }
+    } else if let Some(pending) = read_pending_manifest(&storage_dir) {
+        if !is_newer_version(CURRENT_VERSION, &pending.version) {
+            clear_pending_update(&storage_dir);
+        }
+    }
+
     if let Ok(mut guard) = manager.state.lock() {
         guard.latest_plan = if has_update {
             selected.map(|asset| UpdatePlan {
@@ -757,6 +1207,7 @@ pub fn check_update(manager: &UpdateManager) -> Reply {
         } else {
             None
         };
+        guard.staged = valid_staged;
     }
 
     Ok(json!({
@@ -772,47 +1223,81 @@ pub fn check_update(manager: &UpdateManager) -> Reply {
         "assetName": asset_name,
         "assetKind": asset_kind,
         "assetSize": asset_size,
+        "ready": ready,
+        "deferred": deferred,
     }))
 }
 
-pub fn install_update(app: AppHandle, manager: &UpdateManager) -> Reply {
+pub fn download_update(app: AppHandle, manager: &UpdateManager) -> Reply {
     if cfg!(debug_assertions) {
-        return Err("开发模式不支持自动安装更新，请点击「在 GitHub 查看」或使用发布版测试".into());
+        return Err(
+            "开发模式不支持自动下载安装更新，请点击「在 GitHub 查看」或使用发布版测试".into(),
+        );
     }
 
-    let plan = {
+    let (plan, existing_staged) = {
         let mut guard = manager
             .state
             .lock()
             .map_err(|_| "更新状态锁定失败".to_owned())?;
+        if guard.downloading {
+            return Err("正在下载更新，请稍候".into());
+        }
         if guard.installing {
             return Err("正在安装更新，请稍候".into());
         }
         let plan = guard
             .latest_plan
             .clone()
-            .ok_or_else(|| "没有可安装的更新，请先点击「检查更新」".to_owned())?;
-        guard.installing = true;
-        plan
+            .ok_or_else(|| "没有可下载的更新，请先点击「检查更新」".to_owned())?;
+        let existing = guard.staged.clone();
+        guard.downloading = true;
+        (plan, existing)
     };
 
-    let _guard = InstallGuard {
+    let _guard = DownloadGuard {
         manager: manager.clone(),
     };
 
+    let storage_dir = update_storage_dir();
+
+    if let Some(staged) = existing_staged.or_else(|| read_pending_manifest(&storage_dir)) {
+        if staged.version == plan.latest_version
+            && staged.asset_name.eq_ignore_ascii_case(&plan.asset.name)
+            && verify_staged_update(&staged).is_ok()
+        {
+            if let Ok(mut guard) = manager.state.lock() {
+                guard.staged = Some(staged.clone());
+            }
+            let _ = app.emit(
+                "app-update-progress",
+                json!({
+                    "stage": "ready",
+                    "downloaded": plan.asset.size,
+                    "total": plan.asset.size,
+                    "speed": 0,
+                    "percent": 100,
+                }),
+            );
+            return Ok(json!({
+                "ready": true,
+                "version": staged.version,
+                "deferred": staged.install_on_next_launch,
+            }));
+        }
+    }
+
     if plan.verification.checksums.is_none() || plan.verification.signature.is_none() {
         return Err(
-            "该版本未提供签名校验文件，无法自动安装，请点击「在 GitHub 查看」手动下载".into(),
+            "该版本未提供签名校验文件，无法自动下载，请点击「在 GitHub 查看」手动下载".into(),
         );
     }
 
-    let temp_dir = std::env::temp_dir()
-        .join("HyperDesk-update")
-        .join(&plan.latest_version);
-    fs::create_dir_all(&temp_dir).map_err(|e| format!("创建临时更新目录失败：{e}"))?;
+    let version_dir = storage_dir.join(&plan.latest_version);
+    fs::create_dir_all(&version_dir).map_err(|e| format!("创建更新缓存目录失败：{e}"))?;
 
-    let final_path = temp_dir.join(&plan.asset.name);
-    let part_path = temp_dir.join(format!("{}.part", plan.asset.name));
+    let final_path = version_dir.join(&plan.asset.name);
+    let part_path = version_dir.join(format!("{}.part", plan.asset.name));
 
     let app_progress = app.clone();
     let download = download_asset_with_progress(
@@ -855,10 +1340,32 @@ pub fn install_update(app: AppHandle, manager: &UpdateManager) -> Reply {
         return Err(error);
     }
 
+    let pending = PendingUpdate {
+        version: plan.latest_version.clone(),
+        asset_name: plan.asset.name.clone(),
+        asset_kind: plan.asset.kind.clone(),
+        file_path: final_path.clone(),
+        checksums_b64: BASE64.encode(&download.checksums),
+        signature_b64: BASE64.encode(&download.signature),
+        install_on_next_launch: false,
+        attempts: 0,
+    };
+
+    if let Err(error) = verify_staged_update(&pending) {
+        let _ = fs::remove_file(&final_path);
+        return Err(error);
+    }
+
+    write_pending_manifest(&storage_dir, &pending)?;
+
+    if let Ok(mut guard) = manager.state.lock() {
+        guard.staged = Some(pending.clone());
+    }
+
     let _ = app.emit(
         "app-update-progress",
         json!({
-            "stage": "installing",
+            "stage": "ready",
             "downloaded": plan.asset.size,
             "total": plan.asset.size,
             "speed": 0,
@@ -866,32 +1373,101 @@ pub fn install_update(app: AppHandle, manager: &UpdateManager) -> Reply {
         }),
     );
 
+    Ok(json!({
+        "ready": true,
+        "version": pending.version,
+        "deferred": false,
+    }))
+}
+
+pub fn defer_update(manager: &UpdateManager) -> Reply {
+    let storage_dir = update_storage_dir();
+    let mut pending = {
+        let guard = manager
+            .state
+            .lock()
+            .map_err(|_| "更新状态锁定失败".to_owned())?;
+        guard.staged.clone()
+    }
+    .or_else(|| read_pending_manifest(&storage_dir))
+    .ok_or_else(|| "没有已准备就绪的更新包".to_owned())?;
+
+    verify_staged_update(&pending)?;
+    pending.install_on_next_launch = true;
+    pending.attempts = 0;
+    write_pending_manifest(&storage_dir, &pending)?;
+
+    if let Ok(mut guard) = manager.state.lock() {
+        guard.staged = Some(pending.clone());
+    }
+
+    Ok(json!({
+        "deferred": true,
+        "version": pending.version,
+    }))
+}
+
+pub fn install_update(app: AppHandle, manager: &UpdateManager) -> Reply {
+    if cfg!(debug_assertions) {
+        return Err("开发模式不支持自动安装更新，请点击「在 GitHub 查看」或使用发布版测试".into());
+    }
+
+    let storage_dir = update_storage_dir();
+
+    let mut staged = {
+        let mut guard = manager
+            .state
+            .lock()
+            .map_err(|_| "更新状态锁定失败".to_owned())?;
+        if guard.installing {
+            return Err("正在安装更新，请稍候".into());
+        }
+        if guard.downloading {
+            return Err("正在下载更新，请等待下载完成".into());
+        }
+        let pending = guard
+            .staged
+            .clone()
+            .or_else(|| read_pending_manifest(&storage_dir))
+            .ok_or_else(|| "更新包尚未准备就绪，请先等待下载完成".to_owned())?;
+        guard.installing = true;
+        pending
+    };
+
+    let _guard = InstallGuard {
+        manager: manager.clone(),
+    };
+
+    if let Err(error) = verify_staged_update(&staged) {
+        clear_pending_update(&storage_dir);
+        if let Ok(mut guard) = manager.state.lock() {
+            guard.staged = None;
+        }
+        return Err(error);
+    }
+
+    let _ = app.emit(
+        "app-update-progress",
+        json!({
+            "stage": "installing",
+            "downloaded": 100,
+            "total": 100,
+            "speed": 0,
+            "percent": 100,
+        }),
+    );
+
     let current_exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径：{e}"))?;
-    let current_pid = std::process::id();
 
-    let ps_exe =
-        std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("缺少 Windows 系统路径")?)
-            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    staged.install_on_next_launch = false;
+    let _ = write_pending_manifest(&storage_dir, &staged);
 
-    Command::new(ps_exe)
-        .creation_flags(0x08000000 | 0x00000008) // CREATE_NO_WINDOW | DETACHED_PROCESS
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            APPLY_UPDATE_SCRIPT,
-        ])
-        .env("UPD_PID", current_pid.to_string())
-        .env("UPD_SRC", &final_path)
-        .env("UPD_TARGET", &current_exe)
-        .env("UPD_KIND", &plan.asset.kind)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("启动更新安装程序失败：{e}"))?;
+    spawn_apply_script(
+        &storage_dir,
+        &staged.file_path,
+        &current_exe,
+        &staged.asset_kind,
+    )?;
 
     let app_exit = app.clone();
     std::thread::spawn(move || {
@@ -927,6 +1503,30 @@ mod tests {
         net::TcpListener,
         thread,
     };
+
+    #[test]
+    fn sha256_vectors() {
+        let mut empty = Sha256::new();
+        empty.update(b"");
+        assert_eq!(
+            empty.finalize_hex(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+
+        let mut abc = Sha256::new();
+        abc.update(b"abc");
+        assert_eq!(
+            abc.finalize_hex(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+
+        let mut payload = Sha256::new();
+        payload.update(b"hyperdesk-update-test-payload");
+        assert_eq!(
+            payload.finalize_hex(),
+            "ada545ade834d92c6103a8c7b4aff1d109e96596b57dad826c95a2819e8c15d6"
+        );
+    }
 
     #[test]
     fn semver_comparison() {
@@ -1088,6 +1688,42 @@ mod tests {
             ..download
         };
         assert!(verify_download(&wrong_hash, "test.exe", "9.9.9").is_err());
+    }
+
+    #[test]
+    fn staged_manifest_roundtrip_and_verification() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("hyperdesk-staged-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        let version_dir = temp_dir.join("9.9.9");
+        fs::create_dir_all(&version_dir).unwrap();
+        let file_path = version_dir.join("test.exe");
+        fs::write(&file_path, b"hyperdesk-update-test-payload").unwrap();
+
+        let pending = PendingUpdate {
+            version: "9.9.9".into(),
+            asset_name: "test.exe".into(),
+            asset_kind: "nsis".into(),
+            file_path: file_path.clone(),
+            checksums_b64: BASE64.encode(FIXTURE_CHECKSUMS.as_bytes()),
+            signature_b64: BASE64.encode(FIXTURE_SIGNATURE.as_bytes()),
+            install_on_next_launch: true,
+            attempts: 0,
+        };
+        write_pending_manifest(&temp_dir, &pending).unwrap();
+
+        let loaded = read_pending_manifest(&temp_dir).unwrap();
+        assert_eq!(loaded, pending);
+        verify_staged_update(&loaded).unwrap();
+
+        // Tampering with the staged binary on disk is caught before applying.
+        fs::write(&file_path, b"tampered-payload").unwrap();
+        assert!(verify_staged_update(&loaded).is_err());
+
+        clear_pending_update(&temp_dir);
+        assert!(read_pending_manifest(&temp_dir).is_none());
+        assert!(!file_path.exists());
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

@@ -4,11 +4,13 @@ import type {
   AppUpdateInfo,
   AppUpdateProgress,
   CreateVmInput,
+  DeferUpdateResult,
   DeleteInfo,
   DeleteVmInput,
   DeleteVmResult,
   DownloadProgress,
   DownloadResult,
+  DownloadUpdateResult,
   HostInfo,
   ImageCatalog,
   ImageRegion,
@@ -123,6 +125,8 @@ export const api = {
     });
   },
   checkAppUpdate: () => call<AppUpdateInfo>("check_app_update"),
+  downloadAppUpdate: () => call<DownloadUpdateResult>("download_app_update"),
+  deferAppUpdate: () => call<DeferUpdateResult>("defer_app_update"),
   installAppUpdate: () => call<InstallUpdateResult>("install_app_update"),
   openReleasePage: (url?: string) =>
     call<{ opened: boolean }>("open_release_page", { url }),

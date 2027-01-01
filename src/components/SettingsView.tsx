@@ -29,6 +29,9 @@ type SettingsViewProps = {
   onSave: (next: AppSettings) => void;
   updateInfo?: AppUpdateInfo;
   checkingUpdate: boolean;
+  downloadingUpdate: boolean;
+  updateReady: boolean;
+  updateDeferred: boolean;
   updateError: string;
   onCheckUpdate: () => void;
   onOpenUpdateDialog: () => void;
@@ -41,6 +44,9 @@ export function SettingsView({
   onSave,
   updateInfo,
   checkingUpdate,
+  downloadingUpdate,
+  updateReady,
+  updateDeferred,
   updateError,
   onCheckUpdate,
   onOpenUpdateDialog,
@@ -436,14 +442,24 @@ export function SettingsView({
             <Sparkles size={18} />
             版本与更新
           </h2>
-          <small>启动时自动检查 GitHub Releases 最新版本</small>
+          <small>启动时自动检查并在后台下载最新版本</small>
         </div>
 
         <div className="update-settings-row">
           <div className="update-settings-info">
             <div className="update-version-row">
               <strong>当前版本 v{updateInfo?.currentVersion ?? "0.1.0"}</strong>
-              {updateInfo?.hasUpdate ? (
+              {updateInfo?.hasUpdate && updateReady ? (
+                <span className="update-pill available">
+                  {updateDeferred
+                    ? `新版本 v${updateInfo.latestVersion} 已就绪（下次启动自动安装）`
+                    : `新版本 v${updateInfo.latestVersion} 已准备就绪`}
+                </span>
+              ) : updateInfo?.hasUpdate && downloadingUpdate ? (
+                <span className="update-pill available">
+                  正在后台下载 v{updateInfo.latestVersion}…
+                </span>
+              ) : updateInfo?.hasUpdate ? (
                 <span className="update-pill available">
                   发现新版本 v{updateInfo.latestVersion}
                 </span>
@@ -461,7 +477,7 @@ export function SettingsView({
             <Button
               type="button"
               variant="outline"
-              disabled={checkingUpdate}
+              disabled={checkingUpdate || downloadingUpdate}
               onClick={onCheckUpdate}
             >
               <RefreshCw
@@ -473,7 +489,11 @@ export function SettingsView({
             {updateInfo?.hasUpdate && (
               <Button type="button" onClick={onOpenUpdateDialog}>
                 <Download size={15} />
-                立即更新
+                {updateReady
+                  ? "立即重启安装"
+                  : downloadingUpdate
+                    ? "查看下载进度"
+                    : "立即更新"}
               </Button>
             )}
             <Button

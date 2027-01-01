@@ -250,14 +250,27 @@ export type AppUpdateInfo = {
   assetName: string;
   assetKind: "" | "portable" | "nsis" | "msi";
   assetSize: number;
+  ready?: boolean;
+  deferred?: boolean;
 };
 
 export type AppUpdateProgress = {
-  stage: "downloading" | "verifying" | "installing";
+  stage: "downloading" | "verifying" | "ready" | "installing";
   downloaded: number;
   total: number;
   speed: number;
   percent: number | null;
+};
+
+export type DownloadUpdateResult = {
+  ready: boolean;
+  version: string;
+  deferred: boolean;
+};
+
+export type DeferUpdateResult = {
+  deferred: boolean;
+  version: string;
 };
 
 export type InstallUpdateResult = {
