@@ -82,7 +82,7 @@ npm run tauri build -- --no-bundle  # 仅打包独立便携 EXE
 - `HyperDesk_<version>_x64-setup.exe.sig`（安装包签名，安装版更新时核对）
 - `latest.json`（安装版的备用更新清单）
 
-安装版更新核对安装包自己的签名和其中的版本号，更新地址与公钥在 [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json)，实现见 [xiaofany-update](src-tauri/crates/xiaofany-update/README.md)。在 xiaofany.com 登记以后，每个版本都要发到那里，否则安装版收不到更新。
+安装版更新核对安装包自己的签名和其中的版本号，更新地址与公钥在 [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json)，实现见 [xiaofany-update](src-tauri/crates/xiaofany-update/README.md)。发布到 GitHub 之后，流程会自动把安装包 `setup.exe` 也发布到 xiaofany.com，更新说明取自 [CHANGELOG.md](CHANGELOG.md) 中对应的版本，所以打标签前要先写好。这一步失败时安装版收不到更新，需要在 Actions 里重新运行 `publish-site`。
 
 便携版（以及 0.1.2 和更早的版本）只在 `SHA256SUMS.txt.sig` 能用内置公钥 [src-tauri/updater.pub](src-tauri/updater.pub) 验证、签名中的版本与 Release 标签一致、且安装包哈希出现在校验文件中时才会安装，否则拒绝并提示手动下载。签名私钥只保存在仓库 Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 中；更换密钥时需同时更新 `updater.pub` 和 `tauri.conf.json`，旧版本客户端将无法自动升级到新密钥签名的版本。
 发版前请同步更新以下三处版本号并保持与标签一致（不含 `v` 前缀）：

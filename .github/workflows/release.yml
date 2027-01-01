@@ -199,3 +199,43 @@ jobs:
             release-assets/SHA256SUMS.txt.sig
             release-assets/HyperDesk_*_x64-setup.exe.sig
             release-assets/latest.json
+
+  # Installed builds ask xiaofany.com first and trust its "no update" answer,
+  # so every version has to be published there too. Safe to re-run on failure.
+  publish-site:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # proves to xiaofany.com that this is the authorized repository
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hyper-desk-windows-x64
+          path: release-assets
+
+      # The registry only serves the latest version, so it cannot be pinned.
+      - name: Install xf
+        run: npm install --global @xiaofany/xf@latest --@xiaofany:registry=https://xiaofany.com/npm/
+
+      # Release notes come from the matching section of CHANGELOG.md.
+      - name: Publish to xiaofany.com
+        env:
+          CHANNEL: ${{ contains(github.ref_name, '-') && 'beta' || 'stable' }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          setup="release-assets/HyperDesk_${version}_x64-setup.exe"
+          test -s "$setup.sig"
+          xf release --version "$version" --channel "$CHANNEL" \
+            --file "win:x64:exe=$setup" \
+            --skip-existing --force \
+            --state-file "$RUNNER_TEMP/release-state.json"
