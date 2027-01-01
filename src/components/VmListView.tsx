@@ -161,6 +161,16 @@ export function VmListView({
                               限 {ipCount} 个 IP
                             </span>
                           )}
+                          {(m.status === "protected" ||
+                            m.status === "blocked") &&
+                            !!m.spares?.length && (
+                              <span
+                                className="outbound-tag warn"
+                                title={`未连接的网卡没有限制规则，接上后可直接联网：${m.spares.join("、")}`}
+                              >
+                                备用网卡未限制
+                              </span>
+                            )}
                           {(m.status === "check" || m.status === "blocked") && (
                             <span className="outbound-tag warn">
                               规则需检查

@@ -65,18 +65,15 @@ function Get-MissingDhcpSpecs($s) {
     return @($missing)
 }
 
-function Inspect($id) {
-    $all=@(Read-Network $id)
-    $views=@($all | ForEach-Object { $_.view })
-    $v=[ordered]@{adapters=$views; status='check'; endpoints=@(); dhcp=$false; dhcpComplete=$false; dhcpCount=0; reason='需要恰好一块已连接的网卡'}
+# Evaluates the rules of one adapter, connected or not.
+function Assess-Adapter($a) {
+    $v=[ordered]@{adapters=@(); spares=@(); status='check'; endpoints=@(); dhcp=$false; dhcpComplete=$false; dhcpCount=0; reason='需要恰好一块已连接的网卡'}
     $s=@{view=$v; proxy=@(); dhcp=@(); all=@(); nic=$null; base=0}
-    $active=@($all | Where-Object { $_.view.connected })
-    if ($active.Count -ne 1) { return $s }
-    $a=$active[0]
+    if ($null -eq $a) { return $s }
     $s.nic=$a.nic
     $s.all=@($a.rules)
     $v.reason='网卡信息不完整或存在普通 ACL'
-    if (!$a.view.id -or !$a.view.switchId -or $a.view.basic.Count) { return $s }
+    if (!$a.view.id -or ($a.view.connected -and !$a.view.switchId) -or $a.view.basic.Count) { return $s }
     if (!$a.rules.Count) { $v.status='open'; $v.reason='当前网卡没有访问控制规则'; return $s }
     $v.reason='存在无法安全接管的规则，请检查方向、权重、协议和地址范围'
     $seen=@{}; $deny=@{}; $modes=@{}; $lowest=65536; $dhcp=0
@@ -148,6 +145,43 @@ function Inspect($id) {
         $v.reason='代理放行不完整，请人工核对'
     }
     return $s
+}
+
+function Test-Denied($a) { (Assess-Adapter $a).view.status -in @('protected','blocked') }
+
+function Inspect($id) {
+    $all=@(Read-Network $id)
+    $active=@($all | Where-Object { $_.view.connected })
+    $s=Assess-Adapter $(if ($active.Count -eq 1) { $active[0] } else { $null })
+    $s.view.adapters=@($all | ForEach-Object { $_.view })
+    $s.view.spares=@($all | Where-Object { !$_.view.connected -and !(Test-Denied $_) } | ForEach-Object { [string]$_.view.name })
+    return $s
+}
+
+# True when the VM has no adapter that could reach the network directly.
+function Test-Restricted($view) {
+    if ($view.status -in @('protected','blocked')) { return $true }
+    return @($view.adapters | Where-Object { $_.connected }).Count -eq 0
+}
+
+function Test-RequireRestricted($spec) {
+    $null -ne $spec.PSObject.Properties['requireRestricted'] -and [bool]$spec.requireRestricted
+}
+
+# Refuses to connect an adapter that would bypass an existing restriction.
+function Assert-SafeConnect($vm,$nic,[bool]$required) {
+    $nicId=if ($null -ne $nic) { [string]$nic.Id } else { '' }
+    $all=@(Read-Network $vm.Id)
+    $target=@($all | Where-Object { $nicId -and $_.view.id -eq $nicId })
+    if ($target.Count -and (Test-Denied $target[0])) { return }
+    $others=@($all | Where-Object { $_.view.id -ne $nicId -and @($_.view.rules | Where-Object { $_.action -eq 'Deny' }).Count })
+    if ($others.Count) {
+        throw '要连接的网卡没有出站限制规则，会绕过另一块网卡上的限制。请先在 Hyper-V 管理器中处理多余的网卡'
+    }
+    # A stopped VM may be reconnected: starting it is refused until the restriction is back.
+    if ($required -and [string]$vm.State -ne 'Off') {
+        throw '这台虚拟机应当限制出站 IP，但要连接的网卡没有限制规则，接上后会直接联网。请先关机再切换，然后在「出站 IP」重新启用限制'
+    }
 }
 
 function Fingerprint($s) {

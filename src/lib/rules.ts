@@ -76,6 +76,11 @@ export function defaultRulesFor({ rules }: Adapter) {
   });
 }
 
+export const isRestricted = (view: View) =>
+  view.status === "protected" ||
+  view.status === "blocked" ||
+  !view.adapters.some((a) => a.connected);
+
 export const formatSwitches = (vm: Pick<VM, "switches">) =>
   vm.switches.map((s) => s || "未连接").join(" · ") || "无网卡";
 
