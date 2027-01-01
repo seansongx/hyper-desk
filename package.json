@@ -51,5 +51,6 @@
   "devDependencies": {
     "@playwright/test": "^1.66.1",
     "prettier": "^3.10.3"
-  }
+  },
+  "xiaofany": "hyper-desk"
 }
