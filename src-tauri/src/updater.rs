@@ -564,8 +564,8 @@ fn read_pending_manifest(storage_dir: &Path) -> Option<PendingUpdate> {
         .unwrap_or("")
         .trim()
         .to_owned();
-    let signed = !package_signature.is_empty()
-        || (!checksums_b64.is_empty() && !signature_b64.is_empty());
+    let signed =
+        !package_signature.is_empty() || (!checksums_b64.is_empty() && !signature_b64.is_empty());
     if version.is_empty()
         || asset_name.is_empty()
         || asset_kind.is_empty()
@@ -623,8 +623,7 @@ fn verify_staged_update(pending: &PendingUpdate) -> Result<(), String> {
         return Err("已下载的更新文件不存在，请重新下载".into());
     }
     if !pending.package_signature.is_empty() {
-        let bytes =
-            fs::read(&pending.file_path).map_err(|e| format!("读取更新文件失败：{e}"))?;
+        let bytes = fs::read(&pending.file_path).map_err(|e| format!("读取更新文件失败：{e}"))?;
         return xiaofany_update::verify(
             UPDATE_PUBLIC_KEY,
             &pending.version,

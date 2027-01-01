@@ -143,10 +143,9 @@ fn the_first_answer_wins() {
     let site = Server::release("99.0.0", &package);
     let github = Server::release("99.0.1", &package);
     let app = app(true);
-    let found =
-        tauri::async_runtime::block_on(check(app.handle(), &options(&[&site, &github])))
-            .unwrap()
-            .unwrap();
+    let found = tauri::async_runtime::block_on(check(app.handle(), &options(&[&site, &github])))
+        .unwrap()
+        .unwrap();
     assert_eq!(found.version(), "99.0.0");
     assert_eq!(found.notes(), "- 修复");
     assert_eq!(found.published_at(), "2027-01-01T08:00:00Z");

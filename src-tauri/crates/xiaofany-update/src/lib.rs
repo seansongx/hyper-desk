@@ -75,10 +75,9 @@ impl From<PluginError> for Error {
             | PluginError::Network(_)
             | PluginError::Serialization(_)
             | PluginError::Semver(_)
-            | PluginError::UrlParse(_) => Self::new(
-                ErrorKind::Network,
-                format!("连接更新服务器失败：{error}"),
-            ),
+            | PluginError::UrlParse(_) => {
+                Self::new(ErrorKind::Network, format!("连接更新服务器失败：{error}"))
+            }
             PluginError::EmptyEndpoints | PluginError::InsecureTransportProtocol => Self::new(
                 ErrorKind::NotConfigured,
                 format!("更新地址配置有误：{error}"),
@@ -317,10 +316,7 @@ async fn download_one(
     on_progress: &mut impl FnMut(Progress),
 ) -> Result<Package, Error> {
     if update.download_url.scheme() != "https" && !options.allow_http {
-        return Err(Error::new(
-            ErrorKind::Network,
-            "下载地址不是 https，已拒绝",
-        ));
+        return Err(Error::new(ErrorKind::Network, "下载地址不是 https，已拒绝"));
     }
     let mut downloaded = 0;
     let bytes = update
