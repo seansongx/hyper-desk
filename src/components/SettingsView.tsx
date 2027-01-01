@@ -470,7 +470,9 @@ export function SettingsView({
               ) : null}
             </div>
             <small className="settings-hint">
-              更新源：<code>seansongx/hyper-desk</code>（GitHub Releases）
+              {updateInfo && updateInfo.installKind !== "portable"
+                ? "更新源：xiaofany.com，连不上时使用 GitHub Releases"
+                : "更新源：GitHub Releases"}
             </small>
           </div>
           <div className="list-controls">

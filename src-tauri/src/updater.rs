@@ -1,3 +1,6 @@
+//! 软件更新。安装版用 `xiaofany-update`：官网优先，GitHub 备用。便携版官网放不下（同一平台只能有
+//! 一个 exe），仍然直接查 GitHub Releases。两边下载好以后，存放、延后和安装是同一套。
+
 use crate::bridge::{powershell, Reply};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use minisign_verify::{PublicKey, Signature};
@@ -10,9 +13,10 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter};
+use xiaofany_update::{Found, Options};
 
 const GITHUB_REPO: &str = "seansongx/hyper-desk";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -315,11 +319,19 @@ struct VerificationUrls {
     signature: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct UpdatePlan {
     latest_version: String,
     asset: SelectedAsset,
-    verification: VerificationUrls,
+    source: Source,
+}
+
+#[derive(Clone)]
+enum Source {
+    /// 便携版：GitHub Release 里的文件，用 SHA256SUMS.txt 核对。
+    Github(VerificationUrls),
+    /// 安装版：安装包自己带签名。
+    Package(Box<Found>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,6 +342,8 @@ struct PendingUpdate {
     file_path: PathBuf,
     checksums_b64: String,
     signature_b64: String,
+    /// 安装包自己的签名。有它时上面两项是空的。
+    package_signature: String,
     install_on_next_launch: bool,
     attempts: u64,
 }
@@ -545,12 +559,18 @@ fn read_pending_manifest(storage_dir: &Path) -> Option<PendingUpdate> {
     let file_path = PathBuf::from(val["filePath"].as_str()?.trim());
     let checksums_b64 = val["checksumsB64"].as_str()?.trim().to_owned();
     let signature_b64 = val["signatureB64"].as_str()?.trim().to_owned();
+    let package_signature = val["packageSignature"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let signed =
+        !package_signature.is_empty() || (!checksums_b64.is_empty() && !signature_b64.is_empty());
     if version.is_empty()
         || asset_name.is_empty()
         || asset_kind.is_empty()
         || file_path.as_os_str().is_empty()
-        || checksums_b64.is_empty()
-        || signature_b64.is_empty()
+        || !signed
     {
         return None;
     }
@@ -561,6 +581,7 @@ fn read_pending_manifest(storage_dir: &Path) -> Option<PendingUpdate> {
         file_path,
         checksums_b64,
         signature_b64,
+        package_signature,
         install_on_next_launch: val["installOnNextLaunch"].as_bool().unwrap_or(false),
         attempts: val["attempts"].as_u64().unwrap_or(0),
     })
@@ -575,6 +596,7 @@ fn write_pending_manifest(storage_dir: &Path, pending: &PendingUpdate) -> Result
         "filePath": pending.file_path.to_string_lossy(),
         "checksumsB64": pending.checksums_b64,
         "signatureB64": pending.signature_b64,
+        "packageSignature": pending.package_signature,
         "installOnNextLaunch": pending.install_on_next_launch,
         "attempts": pending.attempts,
     });
@@ -599,6 +621,16 @@ fn clear_pending_update(storage_dir: &Path) {
 fn verify_staged_update(pending: &PendingUpdate) -> Result<(), String> {
     if !pending.file_path.is_file() {
         return Err("已下载的更新文件不存在，请重新下载".into());
+    }
+    if !pending.package_signature.is_empty() {
+        let bytes = fs::read(&pending.file_path).map_err(|e| format!("读取更新文件失败：{e}"))?;
+        return xiaofany_update::verify(
+            UPDATE_PUBLIC_KEY,
+            &pending.version,
+            &bytes,
+            &pending.package_signature,
+        )
+        .map_err(|e| e.to_string());
     }
     let checksums = BASE64
         .decode(pending.checksums_b64.trim())
@@ -1116,8 +1148,109 @@ pub fn try_apply_pending_on_startup() -> bool {
     .is_ok()
 }
 
-pub fn check_update(manager: &UpdateManager) -> Reply {
-    let install_kind = current_install_kind();
+pub fn check_update(app: &AppHandle, manager: &UpdateManager) -> Reply {
+    match current_install_kind() {
+        "portable" => check_portable(manager),
+        install_kind => check_installed(app, manager, install_kind),
+    }
+}
+
+/// 存在电脑上的安装包还能用时返回它。
+fn staged_for(storage_dir: &Path, version: &str, asset_name: &str) -> Option<PendingUpdate> {
+    read_pending_manifest(storage_dir).filter(|pending| {
+        pending.version == version
+            && pending.asset_name.eq_ignore_ascii_case(asset_name)
+            && verify_staged_update(pending).is_ok()
+    })
+}
+
+fn check_installed(app: &AppHandle, manager: &UpdateManager, install_kind: &str) -> Reply {
+    let storage_dir = update_storage_dir();
+    let options = Options::from_config(app).map_err(|e| e.to_string())?;
+    let found = tauri::async_runtime::block_on(xiaofany_update::check(app, &options))
+        .map_err(|e| e.to_string())?;
+
+    let Some(found) = found else {
+        let mut guard = manager
+            .state
+            .lock()
+            .map_err(|_| "更新状态锁定失败".to_owned())?;
+        if !guard.downloading && !guard.installing {
+            // 下好的版本撤回了也会走到这里，不能再装。
+            clear_pending_update(&storage_dir);
+            guard.latest_plan = None;
+            guard.staged = None;
+        }
+        return Ok(json!({
+            "currentVersion": CURRENT_VERSION,
+            "latestVersion": CURRENT_VERSION,
+            "hasUpdate": false,
+            "noReleases": false,
+            "installKind": install_kind,
+            "releaseName": "",
+            "notes": "",
+            "publishedAt": "",
+            "releaseUrl": RELEASES_PAGE_URL,
+            "assetName": "",
+            "assetKind": "",
+            "assetSize": 0,
+            "ready": false,
+            "deferred": false,
+            "mandatory": false,
+        }));
+    };
+
+    let asset = SelectedAsset {
+        name: safe_asset_name(found.file_name())?,
+        kind: "nsis".into(),
+        url: String::new(),
+        size: 0,
+    };
+    let version = found.version().to_owned();
+    let staged = staged_for(&storage_dir, &version, &asset.name);
+    let reply = json!({
+        "currentVersion": CURRENT_VERSION,
+        "latestVersion": version,
+        "hasUpdate": true,
+        "noReleases": false,
+        "installKind": install_kind,
+        "releaseName": format!("HyperDesk v{version}"),
+        "notes": found.notes(),
+        "publishedAt": found.published_at(),
+        "releaseUrl": format!("{RELEASES_PAGE_URL}/tag/v{version}"),
+        "assetName": asset.name,
+        "assetKind": asset.kind,
+        "assetSize": 0,
+        "ready": staged.is_some(),
+        "deferred": staged.as_ref().is_some_and(|p| p.install_on_next_launch),
+        "mandatory": found.mandatory(),
+    });
+    let mut guard = manager
+        .state
+        .lock()
+        .map_err(|_| "更新状态锁定失败".to_owned())?;
+    guard.staged = staged;
+    guard.latest_plan = Some(UpdatePlan {
+        latest_version: version,
+        asset,
+        source: Source::Package(Box::new(found)),
+    });
+    Ok(reply)
+}
+
+/// 文件名来自服务器，要拼进本机路径：只认普通的安装包名字。
+fn safe_asset_name(name: &str) -> Result<String, String> {
+    let plain = name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if plain && !name.starts_with('.') && name.to_ascii_lowercase().ends_with(".exe") {
+        return Ok(name.to_owned());
+    }
+    Err(format!("更新服务器给出的文件名无效：{name}"))
+}
+
+fn check_portable(manager: &UpdateManager) -> Reply {
+    let install_kind = "portable";
     let storage_dir = update_storage_dir();
     let body = fetch_release_json(RELEASES_API_URL)?;
 
@@ -1181,15 +1314,10 @@ pub fn check_update(manager: &UpdateManager) -> Reply {
     let mut valid_staged = None;
 
     if has_update {
-        if let Some(pending) = read_pending_manifest(&storage_dir) {
-            if pending.version == latest_version
-                && pending.asset_name.eq_ignore_ascii_case(&asset_name)
-                && verify_staged_update(&pending).is_ok()
-            {
-                ready = true;
-                deferred = pending.install_on_next_launch;
-                valid_staged = Some(pending);
-            }
+        if let Some(pending) = staged_for(&storage_dir, &latest_version, &asset_name) {
+            ready = true;
+            deferred = pending.install_on_next_launch;
+            valid_staged = Some(pending);
         }
     } else if let Some(pending) = read_pending_manifest(&storage_dir) {
         if !is_newer_version(CURRENT_VERSION, &pending.version) {
@@ -1202,7 +1330,7 @@ pub fn check_update(manager: &UpdateManager) -> Reply {
             selected.map(|asset| UpdatePlan {
                 latest_version: latest_version.clone(),
                 asset,
-                verification,
+                source: Source::Github(verification),
             })
         } else {
             None
@@ -1226,6 +1354,37 @@ pub fn check_update(manager: &UpdateManager) -> Reply {
         "ready": ready,
         "deferred": deferred,
     }))
+}
+
+/// 从官网下载，不行再换 GitHub。进度最多每 200 毫秒报一次。
+fn download_package(
+    app: &AppHandle,
+    found: &Found,
+    on_progress: impl Fn(u64, u64, u64),
+) -> Result<xiaofany_update::Package, String> {
+    let options = Options::from_config(app).map_err(|e| e.to_string())?;
+    let mut started = Instant::now();
+    let mut reported: Option<Instant> = None;
+    let mut fallback = false;
+    let download = xiaofany_update::download(app, &options, found, |progress| {
+        if progress.fallback != fallback {
+            fallback = progress.fallback;
+            started = Instant::now();
+            reported = None;
+        }
+        let done = progress.total == Some(progress.downloaded);
+        if !done && reported.is_some_and(|at| at.elapsed() < Duration::from_millis(200)) {
+            return;
+        }
+        reported = Some(Instant::now());
+        let elapsed = started.elapsed().as_millis().max(1) as u64;
+        on_progress(
+            progress.downloaded,
+            progress.total.unwrap_or(0),
+            progress.downloaded * 1000 / elapsed,
+        );
+    });
+    tauri::async_runtime::block_on(download).map_err(|e| e.to_string())
 }
 
 pub fn download_update(app: AppHandle, manager: &UpdateManager) -> Reply {
@@ -1287,12 +1446,6 @@ pub fn download_update(app: AppHandle, manager: &UpdateManager) -> Reply {
         }
     }
 
-    if plan.verification.checksums.is_none() || plan.verification.signature.is_none() {
-        return Err(
-            "该版本未提供签名校验文件，无法自动下载，请点击「在 GitHub 查看」手动下载".into(),
-        );
-    }
-
     let version_dir = storage_dir.join(&plan.latest_version);
     fs::create_dir_all(&version_dir).map_err(|e| format!("创建更新缓存目录失败：{e}"))?;
 
@@ -1300,29 +1453,61 @@ pub fn download_update(app: AppHandle, manager: &UpdateManager) -> Reply {
     let part_path = version_dir.join(format!("{}.part", plan.asset.name));
 
     let app_progress = app.clone();
-    let download = download_asset_with_progress(
-        &plan.asset.url,
-        &plan.verification,
-        &part_path,
-        &final_path,
-        |downloaded, total, speed| {
-            let percent = if total > 0 {
-                Some(((downloaded as f64 / total as f64) * 100.0).min(100.0))
-            } else {
-                None
-            };
-            let _ = app_progress.emit(
-                "app-update-progress",
-                json!({
-                    "stage": "downloading",
-                    "downloaded": downloaded,
-                    "total": total,
-                    "speed": speed,
-                    "percent": percent,
-                }),
-            );
-        },
-    )?;
+    let on_progress = move |downloaded: u64, total: u64, speed: u64| {
+        let percent = if total > 0 {
+            Some(((downloaded as f64 / total as f64) * 100.0).min(100.0))
+        } else {
+            None
+        };
+        let _ = app_progress.emit(
+            "app-update-progress",
+            json!({
+                "stage": "downloading",
+                "downloaded": downloaded,
+                "total": total,
+                "speed": speed,
+                "percent": percent,
+            }),
+        );
+    };
+
+    let mut pending = PendingUpdate {
+        version: plan.latest_version.clone(),
+        asset_name: plan.asset.name.clone(),
+        asset_kind: plan.asset.kind.clone(),
+        file_path: final_path.clone(),
+        checksums_b64: String::new(),
+        signature_b64: String::new(),
+        package_signature: String::new(),
+        install_on_next_launch: false,
+        attempts: 0,
+    };
+    match &plan.source {
+        Source::Github(verification) => {
+            if verification.checksums.is_none() || verification.signature.is_none() {
+                return Err(
+                    "该版本未提供签名校验文件，无法自动下载，请点击「在 GitHub 查看」手动下载"
+                        .into(),
+                );
+            }
+            let download = download_asset_with_progress(
+                &plan.asset.url,
+                verification,
+                &part_path,
+                &final_path,
+                on_progress,
+            )?;
+            pending.checksums_b64 = BASE64.encode(&download.checksums);
+            pending.signature_b64 = BASE64.encode(&download.signature);
+        }
+        Source::Package(found) => {
+            let package = download_package(&app, found, on_progress)?;
+            fs::write(&part_path, &package.bytes)
+                .and_then(|()| fs::rename(&part_path, &final_path))
+                .map_err(|e| format!("保存更新包失败：{e}"))?;
+            pending.package_signature = package.signature;
+        }
+    }
 
     let _ = app.emit(
         "app-update-progress",
@@ -1334,22 +1519,6 @@ pub fn download_update(app: AppHandle, manager: &UpdateManager) -> Reply {
             "percent": 100,
         }),
     );
-
-    if let Err(error) = verify_download(&download, &plan.asset.name, &plan.latest_version) {
-        let _ = fs::remove_file(&final_path);
-        return Err(error);
-    }
-
-    let pending = PendingUpdate {
-        version: plan.latest_version.clone(),
-        asset_name: plan.asset.name.clone(),
-        asset_kind: plan.asset.kind.clone(),
-        file_path: final_path.clone(),
-        checksums_b64: BASE64.encode(&download.checksums),
-        signature_b64: BASE64.encode(&download.signature),
-        install_on_next_launch: false,
-        attempts: 0,
-    };
 
     if let Err(error) = verify_staged_update(&pending) {
         let _ = fs::remove_file(&final_path);
@@ -1585,6 +1754,16 @@ mod tests {
                 "size": 300
             }),
             json!({
+                "name": "HyperDesk_0.2.0_x64-setup.exe.sig",
+                "browser_download_url": "https://github.com/seansongx/hyper-desk/releases/download/v0.2.0/HyperDesk_0.2.0_x64-setup.exe.sig",
+                "size": 1
+            }),
+            json!({
+                "name": "latest.json",
+                "browser_download_url": "https://github.com/seansongx/hyper-desk/releases/download/v0.2.0/latest.json",
+                "size": 1
+            }),
+            json!({
                 "name": "SHA256SUMS.txt",
                 "browser_download_url": "https://github.com/seansongx/hyper-desk/releases/download/v0.2.0/SHA256SUMS.txt",
                 "size": 400
@@ -1604,7 +1783,7 @@ mod tests {
             .unwrap()
             .ends_with("/SHA256SUMS.txt.sig"));
 
-        let (_, unsigned) = select_release_asset(&assets[..4], "portable");
+        let (_, unsigned) = select_release_asset(&assets[..assets.len() - 1], "portable");
         assert!(unsigned.signature.is_none());
 
         let (nsis_asset, _) = select_release_asset(&assets, "nsis");
@@ -1707,6 +1886,7 @@ mod tests {
             file_path: file_path.clone(),
             checksums_b64: BASE64.encode(FIXTURE_CHECKSUMS.as_bytes()),
             signature_b64: BASE64.encode(FIXTURE_SIGNATURE.as_bytes()),
+            package_signature: String::new(),
             install_on_next_launch: true,
             attempts: 0,
         };
@@ -1724,6 +1904,70 @@ mod tests {
         assert!(read_pending_manifest(&temp_dir).is_none());
         assert!(!file_path.exists());
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn staged_package_is_verified_by_its_own_signature() {
+        // 校验清单本身就是用发布密钥签过的文件，拿它当安装包试。
+        let temp_dir =
+            std::env::temp_dir().join(format!("hyperdesk-package-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        let version_dir = temp_dir.join("9.9.9");
+        fs::create_dir_all(&version_dir).unwrap();
+        let file_path = version_dir.join("setup.exe");
+        fs::write(&file_path, FIXTURE_CHECKSUMS).unwrap();
+        let pending = PendingUpdate {
+            version: "9.9.9".into(),
+            asset_name: "setup.exe".into(),
+            asset_kind: "nsis".into(),
+            file_path: file_path.clone(),
+            checksums_b64: String::new(),
+            signature_b64: String::new(),
+            package_signature: FIXTURE_SIGNATURE.into(),
+            install_on_next_launch: true,
+            attempts: 0,
+        };
+        write_pending_manifest(&temp_dir, &pending).unwrap();
+        assert_eq!(read_pending_manifest(&temp_dir).unwrap(), pending);
+        assert_eq!(
+            staged_for(&temp_dir, "9.9.9", "setup.exe"),
+            Some(pending.clone())
+        );
+        assert_eq!(staged_for(&temp_dir, "9.9.8", "setup.exe"), None);
+
+        let renamed = PendingUpdate {
+            version: "9.9.10".into(),
+            ..pending.clone()
+        };
+        assert!(verify_staged_update(&renamed).is_err());
+        fs::write(&file_path, b"tampered").unwrap();
+        assert!(verify_staged_update(&pending).is_err());
+
+        // 什么签名都没有的记录当作不存在。
+        let unsigned = PendingUpdate {
+            package_signature: String::new(),
+            ..pending
+        };
+        write_pending_manifest(&temp_dir, &unsigned).unwrap();
+        assert!(read_pending_manifest(&temp_dir).is_none());
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn asset_names_cannot_escape_the_update_folder() {
+        assert!(safe_asset_name("HyperDesk_0.2.0_x64-setup.exe").is_ok());
+        for name in ["", ".exe", "..%2Fa.exe", "a/b.exe", "a\\b.exe", "a.msi"] {
+            assert!(safe_asset_name(name).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn config_uses_the_same_public_key() {
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            config["plugins"]["updater"]["pubkey"].as_str(),
+            Some(UPDATE_PUBLIC_KEY.trim())
+        );
     }
 
     #[test]

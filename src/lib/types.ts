@@ -252,6 +252,8 @@ export type AppUpdateInfo = {
   assetSize: number;
   ready?: boolean;
   deferred?: boolean;
+  /** 当前版本低于官网设定的最低可用版本 */
+  mandatory?: boolean;
 };
 
 export type AppUpdateProgress = {

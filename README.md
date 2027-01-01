@@ -10,7 +10,7 @@
 - **镜像管理**：管理缓存目录与本地导入的 ISO 镜像，自动读取 ISO 9660 卷标与文件名识别系统分组、版本、架构与语言；支持从清华 / 南大 / 官方源下载 Linux ISO 或通过内置微软官网窗口获取 Windows 11 地区镜像，一键带入新建 VM 弹窗。
 - **出站 IP 白名单**：通过 Hyper-V Extended Port ACL 在宿主机侧限制指定虚拟机的出站流量（双向默认拒绝 + 有状态出站 TCP/UDP 放行 + 可选最小范围 DHCP 规则），支持变更前预览、过期校验、回读确认与一键恢复完全开放。
 - **默认值与设置**：自定义新建虚拟机默认参数（交换机、代数、CPU、内存、动态内存、嵌套虚拟化、TPM 2.0、空白盘上限）、虚拟机默认保存位置与独立的镜像保存目录。
-- **自动更新**：启动时自动检查 GitHub Releases 最新版本（也可在「设置 → 版本与更新」手动检查），支持签名校验与一键升级重启（便携版自动替换 EXE，安装版静默/引导运行 NSIS 或 MSI 安装包）。
+- **自动更新**：启动时自动检查最新版本（安装版优先从 xiaofany.com 更新，连不上时用 GitHub Releases；便携版用 GitHub Releases。也可在「设置 → 版本与更新」手动检查），支持签名校验与一键升级重启（便携版自动替换 EXE，安装版静默/引导运行 NSIS 或 MSI 安装包）。
 
 ## 使用
 
@@ -79,8 +79,12 @@ npm run tauri build -- --no-bundle  # 仅打包独立便携 EXE
 - `HyperDesk_<version>_x64_en-US.msi`（MSI 安装包）
 - `SHA256SUMS.txt`
 - `SHA256SUMS.txt.sig`（minisign 签名，绑定文件名与版本号）
+- `HyperDesk_<version>_x64-setup.exe.sig`（安装包签名，安装版更新时核对）
+- `latest.json`（安装版的备用更新清单）
 
-应用内自动更新只在 `SHA256SUMS.txt.sig` 能用内置公钥 [src-tauri/updater.pub](src-tauri/updater.pub) 验证、签名中的版本与 Release 标签一致、且安装包哈希出现在校验文件中时才会安装，否则拒绝并提示手动下载。签名私钥只保存在仓库 Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 中；更换密钥时需同时更新 `updater.pub`，旧版本客户端将无法自动升级到新密钥签名的版本。
+安装版更新核对安装包自己的签名和其中的版本号，更新地址与公钥在 [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json)，实现见 [xiaofany-update](src-tauri/crates/xiaofany-update/README.md)。在 xiaofany.com 登记以后，每个版本都要发到那里，否则安装版收不到更新。
+
+便携版（以及 0.1.2 和更早的版本）只在 `SHA256SUMS.txt.sig` 能用内置公钥 [src-tauri/updater.pub](src-tauri/updater.pub) 验证、签名中的版本与 Release 标签一致、且安装包哈希出现在校验文件中时才会安装，否则拒绝并提示手动下载。签名私钥只保存在仓库 Secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 中；更换密钥时需同时更新 `updater.pub` 和 `tauri.conf.json`，旧版本客户端将无法自动升级到新密钥签名的版本。
 发版前请同步更新以下三处版本号并保持与标签一致（不含 `v` 前缀）：
 
 - `package.json`

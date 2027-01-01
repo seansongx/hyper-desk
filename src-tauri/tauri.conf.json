@@ -22,6 +22,16 @@
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM4OTg1QUE4ODc2MzRBNTYKUldSV1NtT0hxRnFZT09mZmE4a2Uya2U3WHZNSm9teEdlVXIxektpODY3R2thaC9LUHU4MmhNWjAK",
+      "requireSignedVersion": true,
+      "endpoints": [
+        "https://xiaofany.com/api/update/hyper-desk/tauri/{{target}}/{{arch}}/{{current_version}}",
+        "https://github.com/seansongx/hyper-desk/releases/latest/download/latest.json"
+      ]
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi"],

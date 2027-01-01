@@ -62,7 +62,7 @@ test("manage outbound IPs in compact modal with inline confirmation", async ({
   await page.getByRole("menuitem", { name: "出站 IP" }).click();
   const reaDialog = page.getByRole("dialog", { name: /Ubuntu-Lab · 出站 IP 设置/ });
   await expect(reaDialog.getByText("未限制", { exact: true })).toBeVisible();
-  await expect(reaDialog.getByLabel(/同时放行宿主机 DHCP/)).toBeChecked();
+  await expect(reaDialog.getByLabel(/同时放行私网 DHCP/)).toBeChecked();
   await reaDialog.getByPlaceholder("输入 IPv4 地址").fill("1.2.3.4");
   await reaDialog.getByRole("button", { name: "添加" }).click();
   await reaDialog.getByRole("button", { name: "启用限制" }).click();
