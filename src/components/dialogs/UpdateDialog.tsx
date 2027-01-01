@@ -136,6 +136,7 @@ export function UpdateDialog({
               <Badge variant="secondary">
                 {assetKindLabel(info.assetKind)}
               </Badge>
+              {info.mandatory && <Badge>重要更新，请尽快安装</Badge>}
             </div>
             <div className="update-meta">
               {publishedDate && <span>发布日期：{publishedDate}</span>}

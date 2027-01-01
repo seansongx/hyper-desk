@@ -5,6 +5,8 @@ edition="2021"
 description="A modern Windows desktop manager for Hyper-V VMs, ISO images, and host-enforced outbound IP allowlists."
 license="MIT"
 repository="https://github.com/seansongx/hyper-desk"
+[workspace]
+members = ["crates/xiaofany-update"]
 [build-dependencies]
 tauri-build= { version = "2", features = [] }
 [dependencies]
@@ -13,5 +15,7 @@ serde_json="1"
 uuid="1"
 minisign-verify = "0.3"
 base64 = "0.23.1"
+tauri-plugin-updater = "2.14.1"
+xiaofany-update = { path = "crates/xiaofany-update" }
 [features]
 custom-protocol= ["tauri/custom-protocol"]

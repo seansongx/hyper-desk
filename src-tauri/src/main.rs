@@ -249,9 +249,9 @@ async fn open_images_dir(images_dir: String) -> Reply {
 }
 
 #[tauri::command]
-async fn check_app_update(updates: State<'_, UpdateManager>) -> Reply {
+async fn check_app_update(app: tauri::AppHandle, updates: State<'_, UpdateManager>) -> Reply {
     let manager = updates.inner().clone();
-    worker(move || updater::check_update(&manager)).await
+    worker(move || updater::check_update(&app, &manager)).await
 }
 
 #[tauri::command]
@@ -283,6 +283,7 @@ fn main() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(PlanStore::default())
         .manage(DownloadManager::default())
         .manage(UpdateManager::default())

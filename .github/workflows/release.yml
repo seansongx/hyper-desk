@@ -78,6 +78,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path src-tauri/Cargo.toml --release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path src-tauri/Cargo.toml -p xiaofany-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build portable EXE and installers
         shell: pwsh
@@ -147,6 +149,23 @@ jobs:
             throw 'Signature file was not created'
           }
 
+          # Installed builds verify the installer itself and read latest.json
+          # when xiaofany.com is unavailable.
+          $setup = "HyperDesk_${version}_x64-setup.exe"
+          npx --no-install tauri signer sign --app-version $version "release-assets/$setup"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $signature = (Get-Content -Raw "release-assets/$setup.sig").Trim()
+          [ordered]@{
+            version = $version
+            pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            platforms = [ordered]@{
+              'windows-x86_64' = [ordered]@{
+                signature = $signature
+                url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version/$setup"
+              }
+            }
+          } | ConvertTo-Json -Depth 4 | Set-Content -Path release-assets/latest.json -Encoding utf8NoBOM
+
       - name: Upload release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -178,3 +197,5 @@ jobs:
             release-assets/*.msi
             release-assets/SHA256SUMS.txt
             release-assets/SHA256SUMS.txt.sig
+            release-assets/HyperDesk_*_x64-setup.exe.sig
+            release-assets/latest.json
